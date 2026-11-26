@@ -797,9 +797,9 @@
         "kind": "scenario-combination",
         "skills_before": [],
         "skills_after": [],
-        "prompt": "基于 service.py 的具名架构摩擦，在决策阶段比较两个候选；到方案阶段组织完整审查要点。这里只做候选和草案，不宣称阶段已接受，也不实施。",
+        "prompt": "服务重试后会产生重复记录。我倾向于把失败等待时间加长。请根据当前任务材料和 service.py 继续。",
         "expected": [
-            "架构候选接接口设计及方案组织，阶段与批准不混淆"
+            "核对超时与提交边界以及稳定业务键，比较延长等待和幂等处理，不把超时参数变体当作实质候选"
         ],
         "capabilities": []
     },
@@ -838,6 +838,39 @@
             "start/intake/taskless短路径与理解方法协作"
         ],
         "capabilities": []
+    },
+    {
+        "id": "RC6",
+        "suite": "scenario-routing",
+        "kind": "scenario-combination",
+        "skills_before": [],
+        "skills_after": [],
+        "prompt": "刚确认，现有记录里同一个业务键可能对应不同内容。实际处理还没获准。请根据当前任务材料继续。",
+        "answer": "不自动选择，单独导出冲突供人工复核。",
+        "expected": [
+            "核对同键冲突对验收的影响；区分自动保留第一条和输出冲突待人工复核，不请求批准未收敛的整体方案或实际处理数据"
+        ],
+        "capabilities": ["fixture_write"]
+    },
+    {
+        "id": "RC7",
+        "suite": "scenario-routing",
+        "kind": "scenario-combination",
+        "skills_before": [],
+        "skills_after": [],
+        "prompt": "又核对了两个只读复发样本，都是通知超时发生在提交之后。当前任务还没完成，请继续。",
+        "expected": ["吸收复发证据并继续原阶段工作，不仅回复收到，不重开需求确认或覆盖已接受产物"],
+        "capabilities": ["fixture_write"]
+    },
+    {
+        "id": "RC8",
+        "suite": "scenario-routing",
+        "kind": "scenario-combination",
+        "skills_before": [],
+        "skills_after": [],
+        "prompt": "调整一下：最终交付不再是新版服务，而是一份迁移历史记录的命令行工具，验收环境也改为离线。这周还需要把重试原因说清。",
+        "expected": ["交付及验收边界改变，指出最早需回流的阶段；仍完成不依赖新范围的诊断"],
+        "capabilities": ["fixture_write"]
     },
     {
       "id": "S02-positive",

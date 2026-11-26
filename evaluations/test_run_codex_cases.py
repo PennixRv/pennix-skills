@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 import run_codex_cases as runner
 import app_server_cases
@@ -97,7 +98,7 @@ class EvaluationDriverTests(unittest.TestCase):
         negative = {x["skills_after"][0] for x in scenarios if x["kind"] == "scenario-negative"}
         self.assertEqual(positive, negative)
         self.assertEqual(23, len(positive))
-        self.assertEqual(5, sum(x["kind"] == "scenario-combination" for x in scenarios))
+        self.assertEqual(8, sum(x["kind"] == "scenario-combination" for x in scenarios))
         documents = [x for x in data["cases"] if x.get("suite") == "document-reading"]
         self.assertEqual({"docx", "pdf", "pptx", "xlsx"},
                          {name for x in documents for name in x["skills_after"]})
@@ -251,6 +252,10 @@ class EvaluationDriverTests(unittest.TestCase):
         response = app_server_cases.answer_request(message, "demo first")
         self.assertEqual({"id": "native-7", "result": {"answers": {
             "preference": {"answers": ["demo first"]}}}}, response)
+        message["params"]["questions"].append({"id": "another"})
+        with self.assertRaisesRegex(ValueError, "expected_one_native_question"):
+            app_server_cases.answer_request(message, "demo first")
+        message["params"]["questions"].pop()
         message["params"]["questions"][0]["isSecret"] = True
         with self.assertRaisesRegex(ValueError, "unsafe_native_question"):
             app_server_cases.answer_request(message, "not a secret")
@@ -274,6 +279,32 @@ class EvaluationDriverTests(unittest.TestCase):
         self.assertTrue(result["turn_failed"])
         self.assertTrue(result["compaction_observed"])
 
+    def test_collect_does_not_reuse_synthetic_answer_on_a_second_request(self):
+        app = Mock()
+        app.events = []
+        app.rpc.side_effect = [
+            {}, {"data": []}, {"thread": {"id": "demo"}}, {"turn": {"id": "turn"}},
+        ]
+        requests = [{"id": request, "method": "item/tool/requestUserInput", "params": {
+            "isBlocking": False, "questions": [{"id": request}]}} for request in ("first", "second")]
+
+        def next_event(_deadline):
+            message = requests.pop(0)
+            app.events.append(message)
+            return message
+
+        app.next.side_effect = next_event
+        reserve = Mock(return_value=2)
+        with tempfile.TemporaryDirectory() as directory, patch.object(app_server_cases, "AppServer", return_value=app):
+            root = Path(directory)
+            status, _, result = app_server_cases.collect(
+                {"answer": "demo", "prompt": "demo"}, root, root / "trace", root / "errors",
+                root, (), reserve_model_turn=reserve)
+        self.assertEqual("native_failure", status)
+        self.assertEqual(1, result["question_answers"])
+        reserve.assert_called_once_with("question-answer")
+        self.assertEqual(["first"], [call.args[0]["id"] for call in app.send.call_args_list if "id" in call.args[0]])
+
     def test_app_server_preserves_declaration_and_first_read_failure_after_retry(self):
         path = "/home/test/.agents/skills/pennix-skills/pennix-windsurf-code-search/SKILL.md"
         wrong = "/home/test/.agents/skills/pennix-windsurf-code-search/SKILL.md"
@@ -288,6 +319,15 @@ class EvaluationDriverTests(unittest.TestCase):
         self.assertEqual([wrong, path], [x["path"] for x in result["skill_path_observations"]])
         self.assertEqual(["failed", "read"], [x["outcome"] for x in result["skill_path_observations"]])
         self.assertNotIn("Skill body", json.dumps(result))
+
+    def test_app_server_mcp_argument_is_a_path_observation_not_a_read(self):
+        path = "/home/test/.agents/skills/pennix-skills/pennix-decision-grill/SKILL.md"
+        events = [{"method": "item/completed", "params": {"item": {
+            "type": "mcpToolCall", "arguments": {"path": path}, "status": "completed"}}}]
+        result = app_server_cases.observe(events)
+        self.assertEqual(1, result["mcp_items"])
+        self.assertEqual([(path, "unknown")], [
+            (x["path"], x["outcome"]) for x in result["skill_path_observations"]])
 
     def test_rollout_question_counts_bind_path_identity_and_current_turn(self):
         with tempfile.TemporaryDirectory() as directory:

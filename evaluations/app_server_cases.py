@@ -91,13 +91,13 @@ def answer_request(message, answer):
     questions = params.get("questions")
     if not isinstance(params.get("isBlocking"), bool) or not isinstance(questions, list) or not questions:
         raise ValueError("invalid_native_question")
-    answers = {}
-    for question in questions:
-        if (not isinstance(question, dict) or not isinstance(question.get("id"), str)
-                or question.get("isSecret") is True):
-            raise ValueError("unsafe_native_question")
-        answers[question["id"]] = {"answers": [answer]}
-    return {"id": message["id"], "result": {"answers": answers}}
+    if len(questions) != 1:
+        raise ValueError("expected_one_native_question")
+    question = questions[0]
+    if (not isinstance(question, dict) or not isinstance(question.get("id"), str)
+            or question.get("isSecret") is True):
+        raise ValueError("unsafe_native_question")
+    return {"id": message["id"], "result": {"answers": {question["id"]: {"answers": [answer]}}}}
 
 
 def reserve_extra_turn(reserve, kind):
@@ -137,6 +137,9 @@ def observe(events):
                 result["skill_path_observations"].extend(driver.skill_observations({
                     "type": "command_execution", "command": item.get("command"),
                     "exit_code": item.get("exitCode"), "aggregated_output": item.get("aggregatedOutput")}, number))
+            elif kind == "mcpToolCall":
+                result["skill_path_observations"].extend(driver.skill_observations({
+                    "type": "mcp_tool_call", "arguments": item.get("arguments")}, number))
         elif method == "turn/completed":
             result["completed_turns"] += 1
             result["turn_failed"] |= params.get("turn", {}).get("status") != "completed"
@@ -222,16 +225,18 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                                   "input": [{"type": "text", "text": driver.case_prompt(case, workspace)}]})
             deadline = time.monotonic() + driver.TIMEOUT_SECONDS
             cursor = offset
+            answer = case.get("answer")
             while True:
                 message = app.events[cursor] if cursor < len(app.events) else app.next(deadline)
                 cursor += 1
                 method = message.get("method")
                 if "id" in message and method:
-                    if method != "item/tool/requestUserInput" or not case.get("answer"):
+                    if method != "item/tool/requestUserInput" or not answer:
                         raise ValueError("unexpected_server_request:" + method)
-                    response = answer_request(message, case["answer"])
+                    response = answer_request(message, answer)
                     reserve_extra_turn(reserve_model_turn, "question-answer")
                     app.send(response)
+                    answer = None
                     marker = {"method": "evaluation/questionAnswered", "params": {}}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.insert(cursor, marker)
