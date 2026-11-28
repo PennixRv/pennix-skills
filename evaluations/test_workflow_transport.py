@@ -126,7 +126,7 @@ class WorkflowTransportTests(unittest.TestCase):
         self.catalog.write_text(json.dumps({"models": [model]}))
 
     def fake_upstream(self, *, interrupt_first=False, question_first=False, capture_mode=False, record_exit=False,
-                      first_command=None):
+                      first_command=None, fail_first=False):
         calls = []
         class Upstream(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -141,6 +141,14 @@ class WorkflowTransportTests(unittest.TestCase):
                 if capture_mode:
                     calls[-1]["default_override"] = "synthetic-targeted-default-marker" in json.dumps(request)
                 index = len(calls)
+                if fail_first and index == 1:
+                    body = b'{"error":{"message":"Synthetic upstream unavailable","type":"server_error"}}'
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 message = {"id": f"msg_fixture_{index}", "type": "message", "role": "assistant",
                            "status": "completed", "content": [{"type": "output_text",
                              "text": "Synthetic fixture complete.", "annotations": []}]}
@@ -207,6 +215,26 @@ class WorkflowTransportTests(unittest.TestCase):
         self.assertEqual(observations["execution_identity"]["model"], "synthetic-model")
         self.assertEqual(observations["metered_transport"]["provider"], "fixture")
         self.assertNotIn("fake-outside-owner-capability", (self.root / "trace.jsonl").read_text())
+
+    def test_native_upstream_failure_is_not_overwritten_by_unconsumed_answers(self):
+        self.native_catalog()
+        upstream, _calls = self.fake_upstream(fail_first=True)
+        budget = WorkflowBudget(self.root, "7" * 64)
+        with MeteredResponses(budget, f"http://127.0.0.1:{upstream.server_port}/v1",
+                              "fake-outside-owner-capability", "synthetic-model") as meter:
+            session = meter.session("fixture:unavailable")
+            self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
+            self.configure()
+            status, _thread, observations = app_server_cases.collect(
+                {"suite": "workflow-fault", "prompt": "Ask the optional synthetic question.",
+                 "answer_sequence": [{"questions": [{"id": "scope", "question": "Synthetic scope?",
+                                                     "answer": "Fixture"}]}]},
+                self.workspace, self.root / "failure.jsonl", self.root / "failure.errors",
+                self.codex_home, (), isolation=self.isolation)
+        self.assertEqual(status, "native_failure")
+        self.assertTrue(observations["unconsumed_answers"])
+        self.assertEqual(observations["question_answers"], 0)
+        self.assertEqual(len(budget.snapshot()["requests"]), 1)
 
     def test_real_native_interrupt_resume_and_compact_keep_one_thread_and_charge_every_wire_request(self):
         self.native_catalog()

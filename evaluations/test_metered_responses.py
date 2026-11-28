@@ -9,10 +9,27 @@ import urllib.error
 import urllib.request
 
 from metered_responses import MeteredResponses
-from workflow_budget import WorkflowBudget
+from workflow_budget import BudgetError, WorkflowBudget
 
 
 class MeteredResponsesTests(unittest.TestCase):
+    def test_resume_uses_exact_reserved_identity_without_refunding_or_adding_a_session(self):
+        with self.meter() as meter:
+            first = meter.session("fixture:resume")
+            self.send(first)
+        with self.meter() as meter:
+            with self.assertRaisesRegex(BudgetError, "unreserved_recovery"):
+                meter.resume_session(first["session_id"], "other-label")
+            resumed = meter.resume_session(first["session_id"], "fixture:resume")
+            self.assertNotEqual(first["token"], resumed["token"])
+            with self.assertRaisesRegex(BudgetError, "already_bound"):
+                meter.resume_session(first["session_id"], "fixture:resume")
+            self.send(resumed)
+        state = self.budget.snapshot()
+        self.assertEqual(len(state["sessions"]), 1)
+        self.assertEqual(len(state["requests"]), 2)
+        self.assertEqual({row["session"] for row in state["requests"]}, {first["session_id"]})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

@@ -66,10 +66,30 @@ class WorkflowBudgetTests(unittest.TestCase):
             budget = WorkflowBudget(directory, DIGEST)
             budget.reserve_session("fixture")
             before = budget.path.read_bytes()
-            for limit in (True, 48, 161, -1):
+            for limit in (True, 48, 257, -1):
                 with self.assertRaisesRegex(BudgetError, "invalid_reviewed"):
                     budget.extend("b" * 64, limit, "execution.md", expected_sessions=1, expected_requests=0)
                 self.assertEqual(budget.path.read_bytes(), before)
+
+    def test_second_review_preserves_first_extension_and_binds_the_new_collector(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            session = budget.reserve_session("fixture")
+            budget.reserve_request(session, "responses")
+            first = budget.extend("b" * 64, 160, "execution.md", expected_sessions=1, expected_requests=1)
+            updated = WorkflowBudget(directory, "b" * 64)
+            updated.reserve_request(session, "compact")
+            reviewed = updated.extend("c" * 64, 256, "execution.md", expected_sessions=1, expected_requests=2)
+            self.assertEqual(reviewed["extension"], first["extension"])
+            self.assertEqual(reviewed["requests"][:1], first["requests"])
+            current = WorkflowBudget(directory, "c" * 64)
+            self.assertEqual(current.request_limit(current.snapshot()), 256)
+            for number in range(3, 257):
+                self.assertEqual(current.reserve_request(session, "responses"), number)
+            with self.assertRaisesRegex(BudgetError, "request_budget_exhausted"):
+                current.reserve_request(session, "responses")
+            with self.assertRaisesRegex(BudgetError, "mismatch"):
+                updated.snapshot()
 
     def test_request_49_and_session_17_are_rejected_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:

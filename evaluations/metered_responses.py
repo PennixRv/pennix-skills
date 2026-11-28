@@ -181,8 +181,18 @@ class MeteredResponses:
 
     def session(self, label):
         session_id = self.budget.reserve_session(label)
+        return self._capability(session_id)
+
+    def resume_session(self, session_id, label):
+        if {"id": session_id, "label": label} not in self.budget.snapshot()["sessions"]:
+            raise BudgetError("unreserved_recovery_session")
+        return self._capability(session_id, recovering=True)
+
+    def _capability(self, session_id, *, recovering=False):
         token = secrets.token_urlsafe(32)
         with self.lock:
+            if recovering and session_id in self.tokens.values():
+                raise BudgetError("recovery_session_already_bound")
             self.tokens[token] = session_id
         return {"base_url": "http://127.0.0.1:" + str(self.server.server_port),
                 "token": token, "session_id": session_id}

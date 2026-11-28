@@ -12,7 +12,7 @@ import uuid
 
 SESSION_LIMIT = 16
 REQUEST_LIMIT = 48
-MAX_REQUEST_LIMIT = 160
+MAX_REQUEST_LIMIT = 256
 MAX_STATE_BYTES = 64 * 1024
 
 
@@ -30,6 +30,11 @@ def _unique(pairs):
 
 
 class WorkflowBudget:
+    @staticmethod
+    def request_limit(state):
+        review = state["reviews"][-1] if state.get("reviews") else state.get("extension", {})
+        return review.get("request_limit", REQUEST_LIMIT)
+
     def __init__(self, directory, suite_digest):
         self.directory = Path(directory)
         self.path = self.directory / "workflow-budget.json"
@@ -104,17 +109,39 @@ class WorkflowBudget:
                     or type(extension["requests_before"]) is not int
                     or not 0 <= extension["requests_before"] <= REQUEST_LIMIT):
                 raise BudgetError("invalid_budget_extension")
+        reviews = state.get("reviews", []) if isinstance(state, dict) else []
+        if isinstance(state, dict) and "reviews" in state:
+            fields.add("reviews")
+            if extension is None or not isinstance(reviews, list) or not 1 <= len(reviews) <= 8:
+                raise BudgetError("invalid_budget_reviews")
+            previous = extension
+            for review in reviews:
+                if (not isinstance(review, dict) or set(review) != set(extension)
+                        or not isinstance(review["collector_digest"], str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", review["collector_digest"])
+                        or review["collector_digest"] == previous["collector_digest"]
+                        or type(review["request_limit"]) is not int
+                        or not previous["request_limit"] <= review["request_limit"] <= MAX_REQUEST_LIMIT
+                        or not isinstance(review["approval_ref"], str)
+                        or not re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,512}", review["approval_ref"])
+                        or type(review["sessions_before"]) is not int
+                        or not previous["sessions_before"] <= review["sessions_before"] <= SESSION_LIMIT
+                        or type(review["requests_before"]) is not int
+                        or not previous["requests_before"] <= review["requests_before"] <= previous["request_limit"]):
+                    raise BudgetError("invalid_budget_review")
+                previous = review
+        effective = reviews[-1] if reviews else extension
         if (not isinstance(state, dict) or set(state) != fields
                 or type(state["schema_version"]) is not int
-                or state["schema_version"] != (2 if extension is not None else 1)
+                or state["schema_version"] != (3 if reviews else 2 if extension is not None else 1)
                 or not isinstance(state["suite_digest"], str)
                 or not re.fullmatch(r"[0-9a-f]{64}", state["suite_digest"])
-                or self.suite_digest != (extension["collector_digest"] if extension else state["suite_digest"])
+                or self.suite_digest != (effective["collector_digest"] if effective else state["suite_digest"])
                 or not isinstance(state["sessions"], list) or len(state["sessions"]) > SESSION_LIMIT
                 or not isinstance(state["requests"], list)
-                or len(state["requests"]) > (extension["request_limit"] if extension else REQUEST_LIMIT)
-                or extension and (len(state["sessions"]) < extension["sessions_before"]
-                                  or len(state["requests"]) < extension["requests_before"])):
+                or len(state["requests"]) > self.request_limit(state)
+                or effective and (len(state["sessions"]) < effective["sessions_before"]
+                                  or len(state["requests"]) < effective["requests_before"])):
             raise BudgetError("invalid_budget_contract_or_collector_mismatch")
         ids = set()
         for session in state["sessions"]:
@@ -169,7 +196,7 @@ class WorkflowBudget:
             state = self._read()
             if session_id not in {entry["id"] for entry in state["sessions"]}:
                 raise BudgetError("unreserved_session")
-            if len(state["requests"]) >= state.get("extension", {}).get("request_limit", REQUEST_LIMIT):
+            if len(state["requests"]) >= self.request_limit(state):
                 raise BudgetError("workflow_request_budget_exhausted")
             number = len(state["requests"]) + 1
             state["requests"].append({"number": number, "session": session_id, "kind": kind})
@@ -189,14 +216,19 @@ class WorkflowBudget:
             raise BudgetError("invalid_reviewed_budget_extension")
         with self._locked():
             state = self._read()
-            if state["schema_version"] != 1:
-                raise BudgetError("budget_already_extended")
             if len(state["sessions"]) != expected_sessions or len(state["requests"]) != expected_requests:
                 raise BudgetError("budget_extension_counts_changed")
-            state["schema_version"] = 2
-            state["extension"] = {"collector_digest": collector_digest, "request_limit": request_limit,
-                                  "approval_ref": approval_ref, "sessions_before": expected_sessions,
-                                  "requests_before": expected_requests}
+            if request_limit < self.request_limit(state) or len(state.get("reviews", [])) >= 8:
+                raise BudgetError("budget_review_decreases_limit_or_exceeds_history")
+            review = {"collector_digest": collector_digest, "request_limit": request_limit,
+                      "approval_ref": approval_ref, "sessions_before": expected_sessions,
+                      "requests_before": expected_requests}
+            if state["schema_version"] == 1:
+                state["schema_version"] = 2
+                state["extension"] = review
+            else:
+                state["schema_version"] = 3
+                state.setdefault("reviews", []).append(review)
             # Keep the original marker and all reservations; one atomic commit is recoverable.
             self._save(state)
             return state

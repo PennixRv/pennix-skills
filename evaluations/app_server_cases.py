@@ -521,7 +521,7 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                     native_status = message.get("params", {}).get("turn", {}).get("status")
                     status = ("interrupted" if interrupted and native_status == "interrupted"
                               else "completed" if native_status == "completed" else "native_failure")
-                    if missing_answers or case.get("interrupt_after_command") is True and not interrupted:
+                    if native_status == "completed" and (missing_answers or case.get("interrupt_after_command") is True and not interrupted):
                         status = "functional_failure"
                     counts = question_tools(started["thread"]["path"], codex_home, thread_id, turn["turn"]["id"])
                     marker = {"method": "evaluation/questionTools", "params": counts}

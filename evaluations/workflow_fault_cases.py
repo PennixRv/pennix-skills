@@ -207,7 +207,7 @@ def main(argv):
                       expected_sessions=args.expected_sessions, expected_requests=args.expected_requests)
         state = WorkflowBudget(output, suite_digest).snapshot()
         print(json.dumps({"status": "extended", "original_suite_digest": state["suite_digest"],
-                          "collector_digest": suite_digest, "request_limit": state["extension"]["request_limit"],
+                          "collector_digest": suite_digest, "request_limit": budget.request_limit(state),
                           "sessions_consumed": len(state["sessions"]), "requests_consumed": len(state["requests"])}))
         return
     if (args.phase is None or args.case is None or args.previous_collector_root is not None
@@ -249,7 +249,7 @@ def main(argv):
         state = budget.snapshot()
         if any(entry["label"] == label for entry in state["sessions"]):
             raise BudgetError("workflow_attempt_already_reserved_no_automatic_replay")
-        request_limit = state.get("extension", {}).get("request_limit", 48)
+        request_limit = budget.request_limit(state)
         if len(state["requests"]) >= request_limit:
             raise BudgetError("workflow_request_budget_exhausted")
         with MeteredResponses(budget, public["base_url"], owner_key(auth), public["model"]) as meter:
