@@ -882,6 +882,32 @@ class HandoffTests(unittest.TestCase):
             with self.assertRaises(handoff.ContractError):
                 handoff._task_snapshot(root)
 
+    def test_current_exit_one_only_consumes_valid_taskless_json(self) -> None:
+        root = self.make_root()
+        self.addCleanup(shutil.rmtree, root)
+        script = root / ".trellis/scripts/task.py"
+        healthy = {"current_task": None, "source": "none", "session_source": "session:source", "stale": False}
+        for exit_code, value, stderr, accepted in (
+            (1, healthy, "", True),
+            (2, healthy, "", False),
+            (1, {**healthy, "error": {"reason": "permission"}}, "", False),
+            (1, {**healthy, "stale": True}, "", False),
+            (1, {**healthy, "source": "unbound_ambiguous"}, "", False),
+            (1, {**healthy, "candidates": ["one", "two"]}, "", False),
+            (1, {"source": "none"}, "", False),
+            (1, [], "", False),
+            (1, healthy, "permission denied", False),
+        ):
+            with self.subTest(exit_code=exit_code, value=value, stderr=stderr):
+                script.write_text("import sys\nprint(" + repr(json.dumps(value)) + ")\n"
+                                  "sys.stderr.write(" + repr(stderr) + ")\nsys.exit(" + str(exit_code) + ")\n")
+                if accepted:
+                    self.assertEqual(handoff._task_current(root), healthy)
+                    self.assertIsNone(handoff._task_snapshot(root))
+                else:
+                    with self.assertRaises(handoff.ContractError):
+                        handoff._task_current(root)
+
     def test_cr_observation_does_not_gate_package_readiness_or_write_a_record(self) -> None:
         observations = {
             "ready": ("ready", "ready", "c" * 64),

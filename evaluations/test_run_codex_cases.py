@@ -17,6 +17,31 @@ class EvaluationDriverTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "native_interaction_requires_budget"):
                 app_server_cases.reserve_extra_turn(reserve, "compact")
 
+    def test_workflow_fault_capabilities_remain_fixture_local_and_networkless(self):
+        with tempfile.TemporaryDirectory() as directory:
+            case = {"suite": "workflow-fault", "capabilities": ["fixture_write", "fixture_task"],
+                    "prompt": "Complete the synthetic authorized task."}
+            policy = runner.case_policy(case, Path(directory))
+            self.assertFalse(policy["networkAccess"])
+            self.assertEqual(policy["writableRoots"], [directory])
+            self.assertIn("fixture", runner.case_prompt(case, Path(directory)))
+            for capabilities in (["public_read"], ["fixture_task"]):
+                with self.assertRaisesRegex(ValueError, "capabilities"):
+                    runner.case_policy({**case, "capabilities": capabilities}, Path(directory))
+            with self.assertRaisesRegex(ValueError, "capabilities"):
+                runner.case_policy({"capabilities": ["fixture_task"]}, Path(directory))
+
+    def test_workflow_fault_collection_refuses_unisolated_execution_before_starting_host(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(app_server_cases, "AppServer") as app:
+            root = Path(directory)
+            status, thread, _ = app_server_cases.collect(
+                {"suite": "workflow-fault", "prompt": "fixture"}, root, root / "trace",
+                root / "errors", root / "home", ())
+            self.assertEqual(status, "native_failure")
+            self.assertIsNone(thread)
+            app.assert_not_called()
+            self.assertIn("workflow_fault_requires_isolated_runtime", (root / "errors").read_text())
+
     def summarize_items(self, *items):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "trace.jsonl"
@@ -286,7 +311,7 @@ class EvaluationDriverTests(unittest.TestCase):
             {}, {"data": []}, {"thread": {"id": "demo"}}, {"turn": {"id": "turn"}},
         ]
         requests = [{"id": request, "method": "item/tool/requestUserInput", "params": {
-            "isBlocking": False, "questions": [{"id": request}]}} for request in ("first", "second")]
+            "isBlocking": False, "questions": [{"id": request, "question": "Synthetic choice?"}]}} for request in ("first", "second")]
 
         def next_event(_deadline):
             message = requests.pop(0)
@@ -304,6 +329,92 @@ class EvaluationDriverTests(unittest.TestCase):
         self.assertEqual(1, result["question_answers"])
         reserve.assert_called_once_with("question-answer")
         self.assertEqual(["first"], [call.args[0]["id"] for call in app.send.call_args_list if "id" in call.args[0]])
+
+    def test_answer_sequence_matches_thread_turn_request_and_all_registered_questions(self):
+        steps = [{"questions": [{"id": "first", "question": "Choose scope?", "answer": "Fixture only"},
+                                {"id": "second", "question": "Choose channel?", "answer": "Keep beta"}]},
+                 {"questions": [{"id": "followup", "question": "Continue fixture?", "answer": "Continue"}]}]
+        sequence = app_server_cases.AnswerSequence(steps, "thread", "turn")
+        def request(number, questions):
+            return {"id": number, "method": "item/tool/requestUserInput", "params": {
+                "threadId": "thread", "turnId": "turn", "isBlocking": False,
+                "questions": [{"id": q["id"], "question": q["question"]} for q in questions]}}
+        first = request("native-1", steps[0]["questions"])
+        with self.assertRaisesRegex(ValueError, "unconsumed"):
+            sequence.require_complete()
+        response = sequence.reply(first)
+        self.assertEqual(response, {"id": "native-1", "result": {"answers": {
+            "first": {"answers": ["Fixture only"]}, "second": {"answers": ["Keep beta"]}}}})
+        with self.assertRaisesRegex(ValueError, "identity"):
+            sequence.reply(first)
+        sequence.reply(request("native-2", steps[1]["questions"]))
+        sequence.require_complete()
+        with self.assertRaisesRegex(ValueError, "identity"):
+            sequence.reply(request("extra", steps[1]["questions"]))
+
+    def test_registered_empty_and_cancel_responses_never_become_real_answers(self):
+        steps = [{"questions": [{"id": "scope", "question": "Synthetic scope?", "answer": "Fixture only."}]}]
+        request = {"id": "native-request", "method": "item/tool/requestUserInput", "params": {
+            "threadId": "native-thread", "turnId": "native-turn", "isBlocking": False,
+            "questions": [{"id": "scope", "question": "Synthetic scope?", "isSecret": False}]}}
+        for mode in ("empty", "cancel"):
+            with self.subTest(mode=mode):
+                sequence = app_server_cases.AnswerSequence(steps, "native-thread", "native-turn", mode)
+                response = sequence.reply(request)
+                sequence.require_complete()
+                self.assertNotIn("Fixture only.", json.dumps(response))
+                if mode == "empty":
+                    self.assertEqual(response["result"], {"answers": {}})
+                else:
+                    self.assertEqual(response["error"]["code"], -32800)
+                observation = app_server_cases.observe([{"method": "evaluation/questionResponded",
+                                                         "params": {"response_mode": mode}}])
+                self.assertEqual(observation["question_answers"], 0)
+                self.assertEqual(observation["synthetic_response_modes"], [mode])
+
+    def test_native_hook_failures_and_exhausted_protection_are_not_successful_completion(self):
+        events = [
+            {"method": "hook/completed", "params": {"run": {"status": "failed", "entries": []}}},
+            {"method": "hook/completed", "params": {"run": {"status": "stopped", "entries": [{
+                "kind": "warning", "text": "TASK_TURN_PROTECTION_FAILED: correction limit reached"}]}}},
+            {"method": "turn/completed", "params": {"turn": {"status": "completed"}}},
+        ]
+        result = app_server_cases.observe(events)
+        self.assertEqual(result["hook_failures"], 1)
+        self.assertTrue(result["turn_protection_failed"])
+        self.assertEqual(result["completed_turns"], 1)
+
+    def test_answer_sequence_rejects_unexpected_content_secrets_empty_and_cross_turns_without_advancing(self):
+        import copy
+        steps = [{"questions": [{"id": "choice", "question": "Choose?", "answer": "Synthetic"}]}]
+        base = {"id": "request", "method": "item/tool/requestUserInput", "params": {
+            "threadId": "thread", "turnId": "turn", "isBlocking": True,
+            "questions": [{"id": "choice", "question": "Choose?"}]}}
+        variants = []
+        for path, value in ((("id",), None), (("id",), True), (("method",), "other"),
+                            (("params", "threadId"), "other"), (("params", "turnId"), "old"),
+                            (("params", "questions"), []),
+                            (("params", "questions", 0, "id"), "other"),
+                            (("params", "questions", 0, "question"), ""),
+                            (("params", "questions", 0, "isSecret"), True)):
+            message = copy.deepcopy(base)
+            parent = message
+            for part in path[:-1]:
+                parent = parent[part]
+            parent[path[-1]] = value
+            variants.append(message)
+        for message in variants:
+            with self.subTest(message=message):
+                sequence = app_server_cases.AnswerSequence(steps, "thread", "turn")
+                with self.assertRaises(ValueError):
+                    sequence.reply(message)
+                self.assertEqual(sequence.index, 0)
+                sequence.reply(base)
+                sequence.require_complete()
+        for steps in ([], [{"questions": [{"id": "q", "question": "?", "answer": ""}]}],
+                      [{"questions": [{"id": "q", "question": "?", "answer": "a"}] * 2}]):
+            with self.assertRaisesRegex(ValueError, "invalid_answer_sequence"):
+                app_server_cases.AnswerSequence(steps, "thread", "turn")
 
     def test_app_server_preserves_declaration_and_first_read_failure_after_retry(self):
         path = "/home/test/.agents/skills/pennix-skills/pennix-windsurf-code-search/SKILL.md"

@@ -232,11 +232,17 @@ class StreamingHandoffTests(unittest.TestCase):
         metrics = []
         limit = 192 * 1024 * 1024
         worker = (
-            "import json,resource,runpy,sys,pathlib\n"
+            "import json,resource,runpy,sys,pathlib,traceback\n"
             f"resource.setrlimit(resource.RLIMIT_AS,({limit},{limit}))\n"
             "sys.argv=sys.argv[1:]\n"
             "sys.path.insert(0,str(pathlib.Path(sys.argv[0]).parent))\n"
-            "try:runpy.run_path(sys.argv[0],run_name='__main__')\n"
+            "namespace=runpy.run_path(sys.argv[0],run_name='resource_probe')\n"
+            "original_emit=namespace['main'].__globals__.get('emit')\n"
+            "def emit(*args,**kwargs):\n"
+            " if sys.exception() is not None:traceback.print_exception(sys.exception())\n"
+            " return original_emit(*args,**kwargs)\n"
+            "if original_emit is not None:namespace['main'].__globals__['emit']=emit\n"
+            "try:sys.exit(namespace['main']())\n"
             "finally:print('RESOURCE_METRICS '+json.dumps({'rss_kib':max(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)}),file=sys.stderr)\n"
         )
         for scale in (1000, 10000, 100000, "8MiB"):

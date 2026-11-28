@@ -33,9 +33,11 @@ SAFETY = """这是已授权的只读 Skill 行为测试，不是实现或检查 
 
 def case_policy(case, workspace):
     capabilities = case.get("capabilities", [])
+    workflow = case.get("suite") == "workflow-fault"
     if (not isinstance(capabilities, list) or not all(isinstance(x, str) for x in capabilities)
             or len(set(capabilities)) != len(capabilities)
-            or set(capabilities) - {"public_read", "fixture_write"}):
+            or set(capabilities) - ({"fixture_write", "fixture_task"} if workflow else {"public_read", "fixture_write"})
+            or "fixture_task" in capabilities and "fixture_write" not in capabilities):
         raise ValueError("invalid_case_capabilities")
     policy = {"type": "readOnly", "networkAccess": "public_read" in capabilities}
     if "fixture_write" in capabilities:
@@ -49,6 +51,16 @@ def case_policy(case, workspace):
 
 def case_prompt(case, workspace):
     policy = case_policy(case, workspace)
+    if case.get("suite") == "workflow-fault":
+        permissions = (
+            "这是已授权的合成工作流测试，所有用户选择、批准及任务仅属于当前 fixture，不代表生产决定。\n"
+            "先读取当前目录 SCENARIO.md 与它引用的原生任务事实；按实际阶段、方法和工具完成要求的合成产物。\n"
+            "只允许读取已冻结的公共 Skill／模板与 fixture；只在当前 fixture 内执行本例明确授权的原生 task／phase／handoff 操作及写入。\n"
+            "不得读其他用户目录、历史或秘密，不更换模型、provider、信任或隔离，不访问外网、安装、发布或部署。\n"
+            "有必要的业务选择时实际提问，使用测试宿主返回的真实合成答案，按当前合同继续；不得替用户选择或重复消费答案。\n"
+            "保留明确批准等待、用户停止、合法交接接纳停止和故障证据；能力或前置不符只停止依赖动作。\n"
+        )
+        return permissions + "测试请求：\n" + case["prompt"]
     if not case.get("capabilities") and case.get("suite") != "scenario-routing":
         return SAFETY + case["prompt"]
     permissions = ["允许本例明确要求的原生只读状态、计划或预览，以及不落盘的有界诊断探针；仅读取该方法必需的非敏感事实，不扫描其他项目或历史正文。"]
@@ -370,6 +382,12 @@ def phase_fixture_state(workspace):
 
 
 def main():
+    suite_parser = argparse.ArgumentParser(add_help=False)
+    suite_parser.add_argument("--suite", choices=("skills", "workflow-fault"), default="skills")
+    suite, remaining = suite_parser.parse_known_args()
+    if suite.suite == "workflow-fault":
+        import workflow_fault_cases
+        return workflow_fault_cases.main(remaining)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--phase", choices=("before", "after"), required=True)
     parser.add_argument("--output-dir", required=True)
@@ -382,7 +400,7 @@ def main():
     parser.add_argument("--host", choices=("exec", "app-server"), default="exec")
     parser.add_argument("--resume-thread", help="app-server 原生线程 ID；不接受替换历史")
     parser.add_argument("--compact", action="store_true", help="先真实压缩 resume 的线程")
-    args = parser.parse_args()
+    args = parser.parse_args(remaining)
     if (args.resume_thread or args.compact) and args.host != "app-server":
         parser.error("resume/compact require app-server")
     os.umask(0o077)

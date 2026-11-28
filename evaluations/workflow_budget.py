@@ -1,0 +1,156 @@
+"""Private request-before-send budget for the approved workflow evaluation."""
+
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+import uuid
+
+SESSION_LIMIT = 16
+REQUEST_LIMIT = 48
+MAX_STATE_BYTES = 64 * 1024
+
+
+class BudgetError(RuntimeError):
+    pass
+
+
+def _unique(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise BudgetError("duplicate_budget_key")
+        value[key] = item
+    return value
+
+
+class WorkflowBudget:
+    def __init__(self, directory, suite_digest):
+        self.directory = Path(directory)
+        self.path = self.directory / "workflow-budget.json"
+        if (not self.directory.is_absolute() or not self.directory.is_dir()
+                or any(parent.is_symlink() for parent in (self.directory, *self.directory.parents))
+                or self.directory.stat().st_uid != os.getuid() or self.directory.stat().st_mode & 0o077
+                or not isinstance(suite_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", suite_digest)):
+            raise BudgetError("unsafe_budget_directory_or_suite")
+        self.suite_digest = suite_digest
+
+    def _open(self, path, flags):
+        if path.is_symlink():
+            raise BudgetError("unsafe_budget_file")
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            os.close(fd)
+            raise BudgetError("unsafe_budget_file")
+        return fd
+
+    @contextmanager
+    def _locked(self):
+        fd = self._open(self.directory / "workflow-budget.lock", os.O_RDWR | os.O_CREAT)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            os.lseek(fd, 0, os.SEEK_SET)
+            marker = os.read(fd, 66)
+            if marker:
+                if marker != (self.suite_digest + "\n").encode() or not self.path.exists():
+                    raise BudgetError("missing_budget_or_suite_marker_mismatch")
+            else:
+                initial = self._read()
+                if not self.path.exists():
+                    self._save(initial)
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, (self.suite_digest + "\n").encode())
+                os.fsync(fd)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
+
+    def _read(self):
+        try:
+            fd = self._open(self.path, os.O_RDONLY)
+        except FileNotFoundError:
+            return {"schema_version": 1, "suite_digest": self.suite_digest,
+                    "sessions": [], "requests": []}
+        with os.fdopen(fd, "rb") as stream:
+            raw = stream.read(MAX_STATE_BYTES + 1)
+        if len(raw) > MAX_STATE_BYTES:
+            raise BudgetError("oversized_budget")
+        try:
+            state = json.loads(raw, object_pairs_hook=_unique)
+        except (UnicodeError, ValueError) as error:
+            raise BudgetError("invalid_budget") from error
+        if (not isinstance(state, dict) or set(state) != {"schema_version", "suite_digest", "sessions", "requests"}
+                or type(state["schema_version"]) is not int or state["schema_version"] != 1
+                or state["suite_digest"] != self.suite_digest
+                or not isinstance(state["sessions"], list) or len(state["sessions"]) > SESSION_LIMIT
+                or not isinstance(state["requests"], list) or len(state["requests"]) > REQUEST_LIMIT):
+            raise BudgetError("invalid_budget_contract")
+        ids = set()
+        for session in state["sessions"]:
+            if (not isinstance(session, dict) or set(session) != {"id", "label"}
+                    or not isinstance(session["id"], str) or not re.fullmatch(r"[0-9a-f]{32}", session["id"])
+                    or session["id"] in ids or not isinstance(session["label"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", session["label"])):
+                raise BudgetError("invalid_budget_session")
+            ids.add(session["id"])
+        for number, request in enumerate(state["requests"], 1):
+            if (not isinstance(request, dict) or set(request) != {"number", "session", "kind"}
+                    or type(request["number"]) is not int or request["number"] != number
+                    or not isinstance(request["session"], str) or request["session"] not in ids
+                    or not isinstance(request["kind"], str) or request["kind"] not in {"responses", "compact"}):
+                raise BudgetError("invalid_budget_request")
+        return state
+
+    def _save(self, state):
+        fd, name = tempfile.mkstemp(prefix=".workflow-budget-", dir=self.directory)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(state, stream, ensure_ascii=False, sort_keys=True, allow_nan=False)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(name, self.path)
+            directory_fd = os.open(self.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            if os.path.exists(name):
+                os.unlink(name)
+
+    def reserve_session(self, label):
+        if not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", label):
+            raise BudgetError("invalid_session_label")
+        with self._locked():
+            state = self._read()
+            if len(state["sessions"]) >= SESSION_LIMIT:
+                raise BudgetError("workflow_session_budget_exhausted")
+            session_id = uuid.uuid4().hex
+            state["sessions"].append({"id": session_id, "label": label})
+            self._save(state)
+            return session_id
+
+    def reserve_request(self, session_id, kind):
+        if not isinstance(kind, str) or kind not in {"responses", "compact"} or not isinstance(session_id, str):
+            raise BudgetError("invalid_request_kind_or_session")
+        with self._locked():
+            state = self._read()
+            if session_id not in {entry["id"] for entry in state["sessions"]}:
+                raise BudgetError("unreserved_session")
+            if len(state["requests"]) >= REQUEST_LIMIT:
+                raise BudgetError("workflow_request_budget_exhausted")
+            number = len(state["requests"]) + 1
+            state["requests"].append({"number": number, "session": session_id, "kind": kind})
+            self._save(state)
+            return number
+
+    def snapshot(self):
+        with self._locked():
+            return self._read()

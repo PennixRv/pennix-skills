@@ -45,7 +45,7 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
 
 `evidence_paths` 必须是已存在的、项目相对的、非运行态文件。rollout 路径必须明确为绝对路径：不得扫描会话目录，也不得按修改时间选择文件。请求中不得放入凭据、原始工具输出、转录文本、缓存路径或临时状态。辅助程序把 rollout 当作流式 JSONL 源读取到捕获边界，只投影符合条件的公开用户或助手消息及工具元数据。源可以很大；不设置包文本、记录、候选或收据长度上限。它排除 reasoning、developer、system 消息、原始工具参数和原始工具输出；历史中的已识别秘密只替换敏感区间，保留其他文本，请求/core/收据命中则拒绝。检测是有限规则，不能保证识别任意未知秘密。文件顺序是时间线顺序，记录时间戳只作辅助。较晚的明确用户修正与早期事件一起保留，不静默覆盖历史。
 
-core JSON 与同目录 `session-handoff-history.jsonl` 共同组成规范资产。core 的 `history` 描述绑定固定文件名、SHA-256、字节数、Unicode 字符数、记录数、有限分类统计与捕获边界。候选、时间线、覆盖区间、分类计数和工具关联以 typed JSONL 记录保存；正文只存一次，时间线通过 `event_index` 引用候选。`source.rollout` 只保存来源标识与捕获边界。配对 Markdown prompt 保留生命周期指令、已核验事实、语义摘要、记忆引用和待处理工作。接纳必须完整阅读程序提供的核心视图与配对 prompt；历史按需阅读，并准确声明实际范围。
+core JSON 与同目录 `session-handoff-history.jsonl` 共同组成规范资产。core 的 `history` 描述绑定固定文件名、SHA-256、字节数、Unicode 字符数、记录数、有限分类统计与捕获边界。候选、时间线、覆盖区间、分类计数和工具关联以 typed JSONL 记录保存；正文只存一次，时间线通过 `event_index` 引用候选。`source.rollout` 只保存来源标识与捕获边界，是 provenance，不是目标必须重新打开的现役文件；源归档或移动不等于包损坏。目标通过 `handoff read` 消费绑定的捕获历史，不扫描会话目录或猜路径补源；绑定损坏仍拒绝。新建交接仍须按前文核验当前源文件。配对 Markdown prompt 保留生命周期指令、已核验事实、语义摘要、记忆引用和待处理工作。接纳必须完整阅读程序提供的核心视图与配对 prompt；历史按需阅读，并准确声明实际范围。
 
 写入与整包核验逐记录处理；随历史增长的索引只保存在本次操作的私有临时 SQLite 中，操作后删除。内存随最大单记录、core、请求页及固定缓冲增长，不随历史记录数线性增长；超长单条消息仍需要相应内存。分页不建立持久 cursor；每个依赖入口先核验完整历史绑定，不把摘要或样本成功当作全量语义阅读。
 
@@ -154,7 +154,7 @@ write -> validate -> render -> prepare(core_only)
 
 `admit` 的目标 attestation 始终按固定顺序累计：完整读取核心视图、完整读取配对 prompt、完成 `$trellis-start` 所需上下文、协调当前事实。已有明确上下文时不重复启动检查。未完成的前缀只报告进度，不创建目标预约，也不标记消费；只有完整四步前缀才记录 `reconciled` 这一逻辑消费标记。相同目标可在中断后重试，其他目标不能消费。源仍 pending 时返回 `pending`，保持可重试且不声明消费。`target_source` 必须精确等于当前 Trellis 直接 `session_source` 的 `session:<target-key>`；规范源、源 rollout ID 和 rollout 会话 ID 不能冒充目标身份。
 
-接纳从不执行 `pending.next_action`，不启动任务，不改变任务指针，也不关闭任务。后续继续必须另行获得授权，依次执行归属 `claim` 和 `consume`，再依据当前任务分类和阶段使用 `$trellis-continue`；两项归属操作不推进任务阶段。只读 `analysis_only` 研究保持 planning，不运行 `task.py start`；变更任务只有在当前阶段授权与接受门禁满足时才 start，已经运行的工作恢复已有检查点。任务关闭按 `$trellis-delivery-review-and-closeout` 核验后，通过原生 `complete` 或 `cancel` 使用当前精确任务路径；它们分别进入 `completed/YYYY-MM` 或 `cancelled`。`$trellis-finish-work` 只记录进展，不代替生命周期关闭，不制造会话指针。
+接纳从不执行 `pending.next_action`，不启动任务，不改变任务指针，也不关闭任务。后续继续必须另行获得授权，依次执行归属 `claim` 和 `consume`，再依据当前任务分类和阶段使用 `$trellis-continue`；两项归属操作不推进任务阶段。只读研究不以 `task.py start` 推定实施授权；变更任务只有在当前阶段授权与接受门禁满足时才 start，已经运行的工作恢复已有检查点。不要为了取得直接会话身份运行 start，也不要把初次接纳的停止边界重用于后续明确授权的继续。任务关闭按 `$trellis-delivery-review-and-closeout` 核验后，通过原生 `complete` 或 `cancel` 使用当前精确任务路径；它们分别进入 `completed/YYYY-MM` 或 `cancelled`。`$trellis-finish-work` 只记录进展，不代替生命周期关闭，不制造会话指针。
 
 需要盘点、封存或退出历史源时，沿现有清理授权使用同一 owner；不必重新发起正式交接：
 

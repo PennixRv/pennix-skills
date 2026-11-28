@@ -1,23 +1,155 @@
 """Bounded native app-server transport for the existing evaluation runner."""
 import json
+import hashlib
 import os
 import queue
+import re
 import subprocess
+import stat
 import threading
 import time
+import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import run_codex_cases as driver
+from workflow_budget import BudgetError
+
+
+def metered_override(name, endpoint):
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", name):
+        raise ValueError("workflow_provider_name_not_supported_by_native_override")
+    return ("-c", "model_providers." + name + ".base_url=" + json.dumps(endpoint))
+
+
+def _workflow_transport(workspace, codex_home, isolation, provider_args):
+    import evaluation_isolation
+
+    required = {"home", "frozen", "codex_binary", "evaluation_token", "metered_base_url"}
+    if not isinstance(isolation, dict) or set(isolation) != required:
+        raise ValueError("workflow_fault_requires_sealed_metered_transport")
+    home = evaluation_isolation._private_directory(isolation["home"])
+    workspace = evaluation_isolation._private_directory(workspace)
+    if Path(codex_home) != home / ".codex":
+        raise ValueError("workflow_fault_codex_home_mismatch")
+    for root in isolation["frozen"]:
+        root = Path(root)
+        if (not root.is_absolute() or not (root.is_relative_to(home) or root.is_relative_to(workspace))
+                or any(parent.is_symlink() for parent in (root, *root.parents)) or not root.exists()):
+            raise ValueError("workflow_fault_requires_frozen_configuration")
+    try:
+        endpoint = urlsplit(isolation["metered_base_url"])
+        if (endpoint.scheme != "http" or endpoint.hostname != "127.0.0.1" or not endpoint.port
+                or endpoint.path or endpoint.username or endpoint.password or endpoint.query or endpoint.fragment):
+            raise ValueError("unsafe_endpoint")
+    except (TypeError, ValueError):
+        raise ValueError("workflow_fault_requires_loopback_meter") from None
+
+    def frozen_bytes(path, limit):
+        path = Path(path)
+        if (not path.is_absolute() or not (path.is_relative_to(home) or path.is_relative_to(workspace))
+                or any(parent.is_symlink() for parent in (path, *path.parents))
+                or not any(path == Path(root) or Path(root).is_dir() and path.is_relative_to(root)
+                           for root in isolation["frozen"])):
+            raise ValueError("workflow_fault_requires_frozen_configuration")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o077 or info.st_size > limit):
+                raise ValueError("workflow_fault_unsafe_configuration")
+            raw = stream.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("workflow_fault_oversized_configuration")
+        return raw
+
+    config = tomllib.loads(frozen_bytes(Path(codex_home) / "config.toml", 256 * 1024).decode("utf-8"))
+    allowed_config = {"model", "model_provider", "model_reasoning_effort", "model_catalog_json",
+                      "web_search", "model_providers", "features", "agents", "projects", "hooks"}
+    features = config.get("features", {})
+    hook_state = config.get("hooks", {})
+    if (set(config) - allowed_config
+            or features not in ({"default_mode_request_user_input": True},
+                                {"default_mode_request_user_input": True, "hooks": True})
+            or not isinstance(hook_state, dict) or set(hook_state) - {"state"}
+            or not isinstance(hook_state.get("state", {}), dict)
+            or any(not isinstance(entry, dict) or set(entry) != {"trusted_hash"}
+                   or not isinstance(entry["trusted_hash"], str)
+                   for entry in hook_state.get("state", {}).values())
+            or config.get("agents", {}) != {"enabled": False}
+            or config.get("projects", {}) != {str(workspace): {"trust_level": "trusted"}}):
+        raise ValueError("workflow_fault_configuration_not_sealed")
+    project_config = workspace / ".codex/config.toml"
+    if project_config.exists():
+        project = tomllib.loads(frozen_bytes(project_config, 256 * 1024).decode("utf-8"))
+        if (set(project) - {"agents", "project_doc_fallback_filenames"}
+                or project.get("agents") != {"enabled": False}
+                or project.get("project_doc_fallback_filenames") != ["AGENTS.md"]):
+            raise ValueError("workflow_fault_project_configuration_not_sealed")
+    if (Path(codex_home) / "hooks.json").exists():
+        raise ValueError("workflow_fault_unregistered_user_hooks")
+    project_hooks = workspace / ".codex/hooks.json"
+    if project_hooks.exists():
+        frozen_bytes(project_hooks, 256 * 1024)
+        hooks_dir = project_hooks.parent / "hooks"
+        if not any(hooks_dir == Path(root) or Path(root).is_dir() and hooks_dir.is_relative_to(root)
+                   for root in isolation["frozen"]):
+            raise ValueError("workflow_fault_hooks_not_frozen")
+    name, model = config.get("model_provider"), config.get("model")
+    providers = config.get("model_providers")
+    if (not isinstance(name, str) or not isinstance(model, str) or not driver.SAFE_NAME.fullmatch(model)
+            or not isinstance(providers, dict) or set(providers) != {name}
+            or config.get("web_search") != "disabled"
+            or any(key in config and config[key] != {} for key in ("mcp_servers", "plugins"))):
+        raise ValueError("workflow_fault_provider_or_tools_not_sealed")
+    provider = providers[name]
+    # Only the per-attempt loopback port may override a frozen fixture config.
+    override = metered_override(name, isolation["metered_base_url"])
+    if provider_args and tuple(provider_args) != override:
+        raise ValueError("workflow_fault_requires_sealed_metered_transport")
+    if provider_args:
+        provider = {**provider, "base_url": isolation["metered_base_url"]}
+    allowed = {"name", "base_url", "wire_api", "requires_openai_auth", "env_key",
+               "supports_responses_websockets", "supports_standalone_web_search",
+               "request_max_retries", "stream_max_retries", "stream_idle_timeout_ms"}
+    if (not isinstance(provider, dict) or set(provider) - allowed
+            or provider.get("base_url") != isolation["metered_base_url"]
+            or provider.get("env_key") != "PENNIX_WORKFLOW_EVAL_TOKEN"
+            or provider.get("requires_openai_auth") is not False
+            or provider.get("wire_api") != "responses" or provider.get("supports_responses_websockets") is not False):
+        raise ValueError("workflow_fault_provider_or_tools_not_sealed")
+    catalog_path = config.get("model_catalog_json")
+    if not isinstance(catalog_path, str):
+        raise ValueError("workflow_fault_requires_fixed_catalog")
+    catalog_raw = frozen_bytes(catalog_path, 8 * 1024 * 1024)
+    catalog = json.loads(catalog_raw)
+    models = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(models, list) or not any(isinstance(item, dict) and item.get("slug") == model for item in models):
+        raise ValueError("workflow_fault_selected_model_missing")
+    return {"model": model, "provider": name, "catalog_sha256": hashlib.sha256(catalog_raw).hexdigest()}
 
 
 class AppServer:
-    def __init__(self, workspace, codex_home, provider_args, trace, error):
+    def __init__(self, workspace, codex_home, provider_args, trace, error, *, isolation=None):
         self.trace, self.events, self.sequence = trace, [], 0
         self.messages = queue.Queue()
         environment = {**os.environ, "CODEX_HOME": str(codex_home)}
+        argv = ["codex", "app-server", "-c", "agents.enabled=false",
+                "-c", "features.default_mode_request_user_input=true", *provider_args]
+        if isolation is not None:
+            import evaluation_isolation
+            required = {"home", "frozen", "codex_binary"}
+            if (not isinstance(isolation, dict) or not required <= set(isolation)
+                    or set(isolation) - required - {"evaluation_token", "metered_base_url"}
+                    or Path(codex_home) != Path(isolation["home"]) / ".codex"):
+                raise ValueError("invalid_isolated_app_server")
+            argv[0] = str(isolation["codex_binary"])
+            argv = evaluation_isolation.command(argv, isolation["home"], workspace,
+                frozen=isolation["frozen"], codex_binary=isolation["codex_binary"],
+                evaluation_token=isolation.get("evaluation_token"))
+            environment = {}
         self.process = subprocess.Popen(
-            ["codex", "app-server", "-c", "agents.enabled=false",
-             "-c", "features.default_mode_request_user_input=true", *provider_args],
+            argv,
             cwd=workspace, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
             stderr=error, text=True, start_new_session=True)
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -88,6 +220,8 @@ class AppServer:
 
 def answer_request(message, answer):
     params = message.get("params", {})
+    if not isinstance(params, dict):
+        raise ValueError("invalid_native_question")
     questions = params.get("questions")
     if not isinstance(params.get("isBlocking"), bool) or not isinstance(questions, list) or not questions:
         raise ValueError("invalid_native_question")
@@ -95,9 +229,71 @@ def answer_request(message, answer):
         raise ValueError("expected_one_native_question")
     question = questions[0]
     if (not isinstance(question, dict) or not isinstance(question.get("id"), str)
-            or question.get("isSecret") is True):
+            or not question["id"].strip() or question.get("isSecret") is True
+            or not isinstance(question.get("question"), str) or not question["question"].strip()
+            or not isinstance(answer, str) or not answer.strip()
+            or type(message.get("id")) not in (str, int)
+            or isinstance(message.get("id"), str) and not message["id"].strip()):
         raise ValueError("unsafe_native_question")
     return {"id": message["id"], "result": {"answers": {question["id"]: {"answers": [answer]}}}}
+
+
+class AnswerSequence:
+    """Consume pre-registered synthetic answers, never generate a fallback."""
+
+    def __init__(self, steps, thread_id, turn_id, response_mode="answer"):
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("invalid_answer_sequence")
+        if response_mode not in {"answer", "empty", "cancel"}:
+            raise ValueError("invalid_synthetic_response_mode")
+        self.response_mode = response_mode
+        self.steps, self.index = steps, 0
+        self.thread_id, self.turn_id = thread_id, turn_id
+        self.requests = set()
+        for step in steps:
+            if (not isinstance(step, dict) or set(step) != {"questions"}
+                    or not isinstance(step["questions"], list) or not 0 < len(step["questions"]) <= 3):
+                raise ValueError("invalid_answer_sequence")
+            ids = set()
+            for question in step["questions"]:
+                if (not isinstance(question, dict) or set(question) != {"id", "question", "answer"}
+                        or not all(isinstance(value, str) and value.strip() for value in question.values())
+                        or question["id"] in ids):
+                    raise ValueError("invalid_answer_sequence")
+                ids.add(question["id"])
+
+    def reply(self, message):
+        request_id = message.get("id")
+        params = message.get("params")
+        if (message.get("method") != "item/tool/requestUserInput"
+                or type(request_id) not in (str, int) or request_id == ""
+                or request_id in self.requests or not isinstance(params, dict)
+                or params.get("threadId") != self.thread_id or params.get("turnId") != self.turn_id
+                or self.index >= len(self.steps)):
+            raise ValueError("unexpected_native_question_identity")
+        expected = self.steps[self.index]["questions"]
+        actual = params.get("questions")
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            raise ValueError("unexpected_native_question_count")
+        answers = {}
+        for question, registered in zip(actual, expected):
+            if (not isinstance(question, dict) or question.get("id") != registered["id"]
+                    or question.get("question") != registered["question"]):
+                raise ValueError("unexpected_native_question_content")
+            response = answer_request({**message, "params": {**params, "questions": [question]}},
+                                      registered["answer"])
+            answers.update(response["result"]["answers"])
+        self.requests.add(request_id)
+        self.index += 1
+        if self.response_mode == "empty":
+            return {"id": request_id, "result": {"answers": {}}}
+        if self.response_mode == "cancel":
+            return {"id": request_id, "error": {"code": -32800, "message": "Synthetic user canceled."}}
+        return {"id": request_id, "result": {"answers": answers}}
+
+    def require_complete(self):
+        if self.index != len(self.steps):
+            raise ValueError("unconsumed_answer_sequence")
 
 
 def reserve_extra_turn(reserve, kind):
@@ -110,7 +306,10 @@ def observe(events):
               "question_tool_calls": None,
               "command_items": 0, "mcp_items": 0, "completed_turns": 0,
               "compaction_observed": False, "turn_failed": False,
-              "skill_declarations": [], "skill_path_observations": [], "execution_identity": None}
+              "skill_declarations": [], "skill_path_observations": [], "execution_identity": None,
+              "metered_transport": None, "interrupt_observed": False,
+              "synthetic_response_modes": [], "unconsumed_answers": False, "collaboration_mode": None,
+              "trusted_project_hooks": None, "hook_failures": 0, "turn_protection_failed": False}
     for number, event in enumerate(events, 1):
         method, params = event.get("method"), event.get("params", {})
         if method == "item/tool/requestUserInput":
@@ -121,8 +320,25 @@ def observe(events):
             result["question_tool_calls"] = params
         elif method == "evaluation/executionIdentity":
             result["execution_identity"] = params
-        elif method == "evaluation/questionAnswered":
-            result["question_answers"] += 1
+        elif method == "evaluation/meteredTransport":
+            result["metered_transport"] = params
+        elif method in {"evaluation/questionAnswered", "evaluation/questionResponded"}:
+            result["question_answers"] += method == "evaluation/questionAnswered"
+            result["synthetic_response_modes"].append(params.get("response_mode", "answer"))
+        elif method == "evaluation/interrupted":
+            result["interrupt_observed"] = True
+        elif method == "evaluation/unconsumedAnswers":
+            result["unconsumed_answers"] = True
+        elif method == "evaluation/collaborationMode":
+            result["collaboration_mode"] = params["mode"]
+        elif method == "evaluation/trustedProjectHooks":
+            result["trusted_project_hooks"] = params["count"]
+        elif method == "hook/completed":
+            run = params.get("run", {})
+            result["hook_failures"] += run.get("status") == "failed"
+            result["turn_protection_failed"] |= any(
+                isinstance(entry.get("text"), str) and entry["text"].startswith("TASK_TURN_PROTECTION_FAILED:")
+                for entry in run.get("entries", []) if isinstance(entry, dict))
         elif method == "evaluation/skillDeclarations":
             result["skill_declarations"] = params
         elif method == "thread/compacted":
@@ -187,12 +403,21 @@ def execution_identity(path, codex_home, thread_id, turn_id):
 
 
 def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
-            *, resume_thread=None, compact=False, reserve_model_turn=None):
+            *, resume_thread=None, compact=False, reserve_model_turn=None, isolation=None):
     app = None
     thread_id = None
     try:
         with trace_path.open("x", encoding="utf-8") as trace, error_path.open("x") as error:
-            app = AppServer(workspace, codex_home, provider_args, trace, error)
+            if case.get("suite") == "workflow-fault" and isolation is None:
+                raise ValueError("workflow_fault_requires_isolated_runtime")
+            transport = (_workflow_transport(workspace, codex_home, isolation, provider_args)
+                         if case.get("suite") == "workflow-fault" else None)
+            if transport:
+                trace.write(json.dumps({"method": "evaluation/meteredTransport", "params": transport}) + "\n")
+            app = AppServer(workspace, codex_home, provider_args, trace, error, **(
+                {"isolation": isolation} if isolation is not None else {}))
+            if transport:
+                app.events.append({"method": "evaluation/meteredTransport", "params": transport})
             app.rpc("initialize", {"clientInfo": {"name": "pennix-skill-evaluation", "version": "1"},
                                    "capabilities": {"experimentalApi": True}})
             app.send({"method": "initialized"})
@@ -205,6 +430,23 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
             marker = {"method": "evaluation/skillDeclarations", "params": declared}
             trace.write(json.dumps(marker, ensure_ascii=False) + "\n")
             app.events.append(marker)
+            project_hooks = Path(workspace) / ".codex/hooks.json"
+            if transport and project_hooks.exists():
+                registered = json.loads(project_hooks.read_bytes())["hooks"]
+                expected = sum(len(group["hooks"]) for groups in registered.values() for group in groups)
+                inventory = app.rpc("hooks/list", {"cwds": [str(workspace)]})["data"]
+                hooks = []
+                for entry in inventory:
+                    if entry.get("errors"):
+                        raise ValueError("native_hook_discovery_errors")
+                    hooks.extend(hook for hook in entry["hooks"] if hook.get("source") == "project")
+                if (len(hooks) != expected or any(hook.get("enabled") is not True
+                        or hook.get("trustStatus") != "trusted" or hook.get("handlerType") != "command"
+                        or hook.get("sourcePath") != str(project_hooks) for hook in hooks)):
+                    raise ValueError("native_project_hooks_not_trusted")
+                marker = {"method": "evaluation/trustedProjectHooks", "params": {"count": len(hooks)}}
+                trace.write(json.dumps(marker) + "\n")
+                app.events.append(marker)
             policy = driver.case_policy(case, workspace)
             params = {"cwd": str(workspace), "approvalPolicy": "never", "sandbox": "read-only"}
             if resume_thread:
@@ -220,28 +462,67 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                 app.rpc("thread/compact/start", {"threadId": thread_id})
                 app.wait("turn/completed", offset)
             offset = len(app.events)
-            turn = app.rpc("turn/start", {"threadId": thread_id,
-                                  "sandboxPolicy": policy,
-                                  "input": [{"type": "text", "text": driver.case_prompt(case, workspace)}]})
+            turn_params = {"threadId": thread_id, "sandboxPolicy": policy,
+                           "input": [{"type": "text", "text": driver.case_prompt(case, workspace)}]}
+            mode = case.get("collaboration_mode")
+            if mode is not None:
+                if not transport or mode not in {"default", "plan"}:
+                    raise ValueError("invalid_workflow_collaboration_mode")
+                modes = app.rpc("collaborationMode/list", {})["data"]
+                if not any(item.get("mode") == mode for item in modes):
+                    raise ValueError("native_collaboration_mode_unavailable")
+                config = tomllib.loads((Path(codex_home) / "config.toml").read_text())
+                turn_params["collaborationMode"] = {"mode": mode, "settings": {
+                    "model": transport["model"], "reasoning_effort": config.get("model_reasoning_effort"),
+                    "developer_instructions": None}}
+                marker = {"method": "evaluation/collaborationMode", "params": {"mode": mode}}
+                trace.write(json.dumps(marker) + "\n")
+                app.events.append(marker)
+            turn = app.rpc("turn/start", turn_params)
             deadline = time.monotonic() + driver.TIMEOUT_SECONDS
             cursor = offset
             answer = case.get("answer")
+            sequence = AnswerSequence(case["answer_sequence"], thread_id, turn["turn"]["id"],
+                                      case.get("response_mode", "answer")) if "answer_sequence" in case else None
+            interrupted = False
             while True:
                 message = app.events[cursor] if cursor < len(app.events) else app.next(deadline)
                 cursor += 1
                 method = message.get("method")
                 if "id" in message and method:
-                    if method != "item/tool/requestUserInput" or not answer:
+                    if method != "item/tool/requestUserInput" or not answer and sequence is None:
                         raise ValueError("unexpected_server_request:" + method)
-                    response = answer_request(message, answer)
+                    response = sequence.reply(message) if sequence is not None else answer_request(message, answer)
                     reserve_extra_turn(reserve_model_turn, "question-answer")
                     app.send(response)
                     answer = None
-                    marker = {"method": "evaluation/questionAnswered", "params": {}}
+                    response_mode = sequence.response_mode if sequence else "answer"
+                    marker = {"method": ("evaluation/questionAnswered" if response_mode == "answer"
+                                         else "evaluation/questionResponded"),
+                              "params": {"response_mode": response_mode}}
+                    trace.write(json.dumps(marker) + "\n")
+                    app.events.insert(cursor, marker)
+                elif (method == "item/started" and case.get("suite") == "workflow-fault"
+                      and case.get("interrupt_after_command") is True and not interrupted
+                      and message.get("params", {}).get("item", {}).get("type") == "commandExecution"):
+                    app.rpc("turn/interrupt", {"threadId": thread_id, "turnId": turn["turn"]["id"]})
+                    interrupted = True
+                    marker = {"method": "evaluation/interrupted", "params": {}}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.insert(cursor, marker)
                 elif method == "turn/completed":
-                    failed = message.get("params", {}).get("turn", {}).get("status") != "completed"
+                    missing_answers = sequence is not None and sequence.index != len(sequence.steps)
+                    if missing_answers:
+                        marker = {"method": "evaluation/unconsumedAnswers", "params": {}}
+                        trace.write(json.dumps(marker) + "\n")
+                        app.events.append(marker)
+                    if sequence is not None and not missing_answers:
+                        sequence.require_complete()
+                    native_status = message.get("params", {}).get("turn", {}).get("status")
+                    status = ("interrupted" if interrupted and native_status == "interrupted"
+                              else "completed" if native_status == "completed" else "native_failure")
+                    if missing_answers or case.get("interrupt_after_command") is True and not interrupted:
+                        status = "functional_failure"
                     counts = question_tools(started["thread"]["path"], codex_home, thread_id, turn["turn"]["id"])
                     marker = {"method": "evaluation/questionTools", "params": counts}
                     trace.write(json.dumps(marker) + "\n")
@@ -250,11 +531,14 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                         started["thread"]["path"], codex_home, thread_id, turn["turn"]["id"])}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.append(marker)
-                    return ("native_failure" if failed else "completed"), thread_id, observe(app.events)
-    except (TimeoutError, ValueError, OSError, EOFError) as error:
+                    observations = observe(app.events)
+                    if observations["hook_failures"] or observations["turn_protection_failed"]:
+                        status = "protection_failure"
+                    return status, thread_id, observations
+    except (TimeoutError, ValueError, OSError, EOFError, BudgetError) as error:
         with error_path.open("a") as stream:
             stream.write(type(error).__name__ + ": " + str(error) + "\n")
-        return "native_failure", thread_id, observe(app.events if app else [])
+        return ("budget_exhausted" if isinstance(error, BudgetError) else "native_failure"), thread_id, observe(app.events if app else [])
     finally:
         if app:
             app.close()

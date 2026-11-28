@@ -5,17 +5,31 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 SKILL = Path(__file__).resolve().parents[1]
 HANDOFF = SKILL / "scripts/handoff.py"
 RENDER = SKILL / "scripts/render_handoff_prompt.py"
+sys.path.insert(0, str(SKILL / "scripts"))
+import render_handoff_prompt as renderer
 
 
 class RenderHandoffPromptTests(unittest.TestCase):
+    def test_native_full_history_passes_have_bounded_large_package_timeouts(self):
+        for helper in (renderer._run_validate, renderer._run_lifecycle_status):
+            with patch.object(renderer.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, '{"status":"ready"}', "")) as run:
+                helper(Path("/synthetic"), "synthetic.json")
+                self.assertEqual(run.call_args.kwargs["timeout"], 60)
+            with patch.object(renderer.subprocess, "run", side_effect=subprocess.TimeoutExpired([], 60)):
+                with self.assertRaises(renderer.PromptError):
+                    helper(Path("/synthetic"), "synthetic.json")
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="pennix-handoff-prompt-")
         self.root = Path(self.temp.name).resolve()
@@ -62,10 +76,12 @@ class RenderHandoffPromptTests(unittest.TestCase):
         self.assertIn("$trellis-finish-work", prompt_text)
         self.assertIn("不要从此快照关闭任务", prompt_text)
         self.assertIn("handoff read --view core", prompt_text)
+        self.assertIn("next_offset", prompt_text.split("## 已核验项目快照", 1)[0])
+        self.assertIn("source.rollout", prompt_text)
         self.assertIn("preserved semantic scene", prompt_text)
         self.assertIn("research/worktime-memory.md", prompt_text)
         self.assertIn("不执行 pending next action", prompt_text)
-        self.assertIn("只读 `analysis_only` 研究保持 planning，不调用 `task.py start`", prompt_text)
+        self.assertIn("只读研究不以 task.py start 推定实施授权", prompt_text)
         self.assertIn("变更工作只有在当前阶段授权与接受门禁满足时才开始", prompt_text)
         self.assertIn("`$trellis-delivery-review-and-closeout` 核验后使用原生 `complete` 或 `cancel`", prompt_text)
         self.assertIn("`$trellis-finish-work` 仅记录进展", prompt_text)
@@ -76,6 +92,35 @@ class RenderHandoffPromptTests(unittest.TestCase):
         repeated = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         self.assertEqual(repeated.stdout, rendered.stdout)
+
+    def test_captured_package_remains_readable_after_source_moves(self) -> None:
+        relative = self.write()
+        self.rollout.rename(self.rollout.with_name("archived-rollout.jsonl"))
+        rendered = self.run_cli(RENDER, "--handoff", relative)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertEqual(self.run_cli(HANDOFF, "validate", "--handoff", relative).returncode, 0)
+        for view in ("core", "history", "prompt"):
+            offset, pieces = 0, []
+            while True:
+                result = self.run_cli(HANDOFF, "read", "--handoff", relative,
+                                      "--view", view, "--offset", str(offset), "--length", "128")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                page = json.loads(result.stdout)
+                self.assertEqual(page["offset"], offset)
+                self.assertEqual(page["next_offset"], offset + len(page["text"]))
+                pieces.append(page["text"])
+                if page["complete"]:
+                    self.assertEqual(page["next_offset"], page["total_chars"])
+                    break
+                self.assertGreater(page["next_offset"], offset)
+                offset = page["next_offset"]
+            self.assertTrue("".join(pieces))
+        history = (self.root / relative).with_name("session-handoff-history.jsonl")
+        history.write_bytes(history.read_bytes() + b"{}\n")
+        for view in ("core", "history", "prompt"):
+            result = self.run_cli(HANDOFF, "read", "--handoff", relative, "--view", view)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn("Traceback", result.stderr)
 
     def test_renderer_keeps_long_candidates_only_in_history(self) -> None:
         candidate = "candidate scene " * 10000

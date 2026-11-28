@@ -70,7 +70,9 @@ Context Mode 的工具参数与宿主适配以当前 MCP instructions、工具�
 
 强制全文材料必须沿真实分页取得完整原文；输出被索引或截断时继续读取缺失范围，必要时使用允许的原生入口。上游的单次读取大小限制支持有界分页，与访问授权拒绝分别判断；项目外指令仍通过原生入口分页读取，不转入执行器。实际权限或信任拒绝必须停止。自动恢复和索引是历史参考，当前指令、原生任务状态及授权仍为权威。Codex 原始 sessions/memories 归宿主；Context Mode v2 默认使用 `~/.context-mode`，按 Git common directory 确定共享项目库，worktree 不等于独立清理边界。数据库自愈遵循上游；安装、配置和版本更新归 Lifecycle。
 
-Trellis `task.py current --json` 的 `session_source` 表示身份，`source=unbound_task|unbound_ambiguous` 表示尚未绑定任务，两者分别判断。有身份时按用户明确意图原生 `select`，再遵守任务阶段。载体无法核验身份时使用宿主原生 shell；禁止复制环境身份、借用其他会话 pointer 或制造 shell ticket。
+Trellis `task.py current --json` 的 `session_source` 表示直接会话身份，`source` 表示任务指针来源，两者分别判断。无任务时可返回退出码 1 和合法 JSON，不等于命令异常；程序消费使用 `check=False`，同时检查退出码、完整 JSON、stderr、`error`、`stale` 和歧义候选，不能吞掉所有非零结果。没有指针不要求先 start 才能取得身份。
+
+当前 Task CLI 没有 `select` 子命令。普通任务按用户明确意图、当前阶段和原生 help 使用 `start` 绑定；该入口可能迁入实施并触发 `after_start`，不是只读选择器，不作为所有接管的替代。正式交接初次接纳不 start；另获继续授权后沿 handoff 的 `claim`、`consume` 转移归属，再按当前阶段继续。`source=unbound_task|unbound_ambiguous` 不授权自动选候选。载体无法核验身份时使用宿主原生 shell；禁止复制环境身份、借用其他会话 pointer 或制造 shell ticket。
 
 新请求由宿主声明的 `trellis-request-intake` 判断与当前任务的关系及 taskless 适用性；会话初始化与恢复分别由 start、continue 处理。目标探索、候选构造和整体方案收敛由当前阶段 Skill 负责，结果接受和实施授权分别由 Trellis CLI 写入。`pennix-decision-grill` 只处理重要用户取舍与交互方法。已授权局部修复直接继续，实质变化回最早受影响阶段，独立工作另行接入；不复制阶段状态或猜造旧接口。
 

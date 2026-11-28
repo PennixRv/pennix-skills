@@ -1,0 +1,106 @@
+from concurrent.futures import ProcessPoolExecutor
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+from workflow_budget import BudgetError, WorkflowBudget
+
+DIGEST = "a" * 64
+
+
+def reserve(directory, session):
+    try:
+        return WorkflowBudget(directory, DIGEST).reserve_request(session, "responses")
+    except BudgetError:
+        return None
+
+
+class WorkflowBudgetTests(unittest.TestCase):
+    def test_request_49_and_session_17_are_rejected_across_restarts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            sessions = [budget.reserve_session("fixture") for _ in range(16)]
+            with self.assertRaisesRegex(BudgetError, "session_budget_exhausted"):
+                WorkflowBudget(directory, DIGEST).reserve_session("smoke")
+            for number in range(1, 49):
+                kind = "compact" if number % 3 == 0 else "responses"
+                self.assertEqual(WorkflowBudget(directory, DIGEST).reserve_request(sessions[0], kind), number)
+            with self.assertRaisesRegex(BudgetError, "request_budget_exhausted"):
+                budget.reserve_request(sessions[-1], "responses")
+            state = budget.snapshot()
+            self.assertEqual(len(state["sessions"]), 16)
+            self.assertEqual(len(state["requests"]), 48)
+            self.assertEqual(stat.S_IMODE(budget.path.stat().st_mode), 0o600)
+
+    def test_parallel_processes_never_reserve_more_than_48(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            session = budget.reserve_session("before:P1")
+            with ProcessPoolExecutor(max_workers=6) as pool:
+                numbers = list(pool.map(reserve, [directory] * 64, [session] * 64))
+            self.assertEqual(sorted(n for n in numbers if n is not None), list(range(1, 49)))
+            self.assertEqual(len(budget.snapshot()["requests"]), 48)
+
+    def test_failed_or_unknown_send_has_no_refund_or_reset_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            session = budget.reserve_session("candidate:P3")
+            self.assertEqual(budget.reserve_request(session, "responses"), 1)
+            # A send failure occurs after reservation; a new owner must retain it.
+            self.assertEqual(WorkflowBudget(directory, DIGEST).reserve_request(session, "responses"), 2)
+            self.assertEqual([r["number"] for r in budget.snapshot()["requests"]], [1, 2])
+            before = budget.path.read_bytes()
+            with self.assertRaisesRegex(BudgetError, "unreserved"):
+                budget.reserve_request("b" * 32, "responses")
+            self.assertEqual(budget.path.read_bytes(), before)
+            with self.assertRaisesRegex(BudgetError, "mismatch"):
+                WorkflowBudget(directory, "b" * 64).reserve_session("reset")
+            self.assertEqual(budget.path.read_bytes(), before)
+
+    def test_directory_sync_failure_preserves_the_charged_commit_for_recovery(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            session = budget.reserve_session("fixture")
+            native_fsync = os.fsync
+            def fsync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("synthetic directory sync failure")
+                native_fsync(fd)
+            with mock.patch("workflow_budget.os.fsync", side_effect=fsync):
+                with self.assertRaises(OSError):
+                    budget.reserve_request(session, "responses")
+            self.assertEqual(len(WorkflowBudget(directory, DIGEST).snapshot()["requests"]), 1)
+            self.assertEqual(budget.reserve_request(session, "compact"), 2)
+
+    def test_unknown_corrupt_duplicate_or_linked_state_is_preserved_and_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            budget = WorkflowBudget(root, DIGEST)
+            budget.reserve_session("fixture")
+            original = budget.path.read_bytes()
+            state = json.loads(original)
+            for raw in (b"broken", b'{"schema_version":1,"schema_version":1}',
+                        json.dumps({**state, "unknown": True}).encode(),
+                        json.dumps({**state, "schema_version": True}).encode()):
+                budget.path.write_bytes(raw)
+                with self.assertRaises(BudgetError):
+                    budget.reserve_session("retry")
+                self.assertEqual(budget.path.read_bytes(), raw)
+            budget.path.write_bytes(original)
+            external = root / "external.json"
+            budget.path.rename(external)
+            budget.path.symlink_to(external)
+            with self.assertRaises(BudgetError):
+                budget.reserve_session("retry")
+            self.assertEqual(external.read_bytes(), original)
+            budget.path.unlink()
+            with self.assertRaisesRegex(BudgetError, "missing_budget"):
+                WorkflowBudget(directory, DIGEST).reserve_session("reset")
+
+
+if __name__ == "__main__":
+    unittest.main()

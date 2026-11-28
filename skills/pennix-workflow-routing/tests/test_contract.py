@@ -28,6 +28,17 @@ class WorkflowRoutingContractTest(unittest.TestCase):
             "exit_conditions", "replan_trigger",
         } - identifiers)
 
+    def test_task_navigation_names_current_identity_and_real_commands(self) -> None:
+        content = SKILL.read_text(encoding="utf-8")
+        self.assertNotRegex(content, r"原生 `select`")
+        self.assertIn("`session_source`", content)
+        self.assertIn("check=False", content)
+        self.assertIn("`claim`", content)
+        self.assertIn("`consume`", content)
+        ownership = (SKILL.parent / "references/component-ownership.md").read_text()
+        self.assertNotIn("`source=session:<target-key>`", ownership)
+        self.assertIn("`session_source=session:<target-key>`", ownership)
+
     def test_named_collection_skills_exist(self) -> None:
         names = set(re.findall(r"\$(pennix-[a-z0-9-]+)", SKILL.read_text(encoding="utf-8")))
         self.assertTrue(names)
