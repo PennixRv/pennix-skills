@@ -67,7 +67,7 @@ def asset_digest(path):
     return digest.hexdigest()
 
 
-def load_manifest(path):
+def load_manifest(path, *, collector_root=None):
     value = _json(path)
     if (not isinstance(value, dict) or set(value) != {"schema", "provider", "binary", "profiles"}
             or type(value["schema"]) is not int or value["schema"] != 1
@@ -92,7 +92,10 @@ def load_manifest(path):
         raise ValueError("workflow_binary_changed")
     collector = hashlib.sha256(json.dumps(value, sort_keys=True).encode())
     for name in COLLECTOR_FILES:
-        collector.update(name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes())
+        source = Path(__file__).with_name(name) if collector_root is None else Path(collector_root) / name
+        if source.is_symlink() or not source.is_file() or source.stat().st_size > 1024 * 1024:
+            raise ValueError("unsafe_collector_source")
+        collector.update(name.encode() + b"\0" + source.read_bytes())
     return value, collector.hexdigest()
 
 
@@ -183,11 +186,33 @@ def main(argv):
     parser.add_argument("--manifest", required=True, help="原生 owner 准备并冻结的六例私有输入")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--provider-home", required=True)
-    parser.add_argument("--phase", required=True, choices=("before", "after"))
-    parser.add_argument("--case", required=True, choices=sorted(FIXTURES))
+    parser.add_argument("--phase", choices=("before", "after"))
+    parser.add_argument("--case", choices=sorted(FIXTURES))
+    parser.add_argument("--extend-request-limit", type=int)
+    parser.add_argument("--previous-collector-root")
+    parser.add_argument("--approval-ref")
+    parser.add_argument("--expected-sessions", type=int)
+    parser.add_argument("--expected-requests", type=int)
     args = parser.parse_args(argv)
     os.umask(0o077)
     manifest, suite_digest = load_manifest(args.manifest)
+    if args.extend_request_limit is not None:
+        if (args.phase is not None or args.case is not None or not args.previous_collector_root
+                or not args.approval_ref or args.expected_sessions is None or args.expected_requests is None):
+            parser.error("extension requires the previous collector, approval and exact counts, without a case")
+        _, previous_digest = load_manifest(args.manifest, collector_root=args.previous_collector_root)
+        output = driver.private_output(args.output_dir)
+        budget = WorkflowBudget(output, previous_digest)
+        budget.extend(suite_digest, args.extend_request_limit, args.approval_ref,
+                      expected_sessions=args.expected_sessions, expected_requests=args.expected_requests)
+        state = WorkflowBudget(output, suite_digest).snapshot()
+        print(json.dumps({"status": "extended", "original_suite_digest": state["suite_digest"],
+                          "collector_digest": suite_digest, "request_limit": state["extension"]["request_limit"],
+                          "sessions_consumed": len(state["sessions"]), "requests_consumed": len(state["requests"])}))
+        return
+    if (args.phase is None or args.case is None or args.previous_collector_root is not None
+            or args.approval_ref is not None or args.expected_sessions is not None or args.expected_requests is not None):
+        parser.error("normal runs require phase and case, without extension arguments")
     fixture, identity = profile_case(manifest, args.phase, args.case)
     public, auth = provider_identity(args.provider_home)
     if public != manifest["provider"]:
@@ -224,7 +249,8 @@ def main(argv):
         state = budget.snapshot()
         if any(entry["label"] == label for entry in state["sessions"]):
             raise BudgetError("workflow_attempt_already_reserved_no_automatic_replay")
-        if len(state["requests"]) >= 48:
+        request_limit = state.get("extension", {}).get("request_limit", 48)
+        if len(state["requests"]) >= request_limit:
             raise BudgetError("workflow_request_budget_exhausted")
         with MeteredResponses(budget, public["base_url"], owner_key(auth), public["model"]) as meter:
             session = meter.session(label)
@@ -237,7 +263,7 @@ def main(argv):
             # Interaction callbacks only check remaining capacity; actual wire sends
             # alone consume the durable request budget in MeteredResponses.
             def capacity(_kind):
-                if len(budget.snapshot()["requests"]) >= 48:
+                if len(budget.snapshot()["requests"]) >= request_limit:
                     raise BudgetError("workflow_request_budget_exhausted")
                 return True
             status, native_thread, observations = app_server_cases.collect(

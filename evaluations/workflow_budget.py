@@ -12,6 +12,7 @@ import uuid
 
 SESSION_LIMIT = 16
 REQUEST_LIMIT = 48
+MAX_REQUEST_LIMIT = 160
 MAX_STATE_BYTES = 64 * 1024
 
 
@@ -57,7 +58,8 @@ class WorkflowBudget:
             os.lseek(fd, 0, os.SEEK_SET)
             marker = os.read(fd, 66)
             if marker:
-                if marker != (self.suite_digest + "\n").encode() or not self.path.exists():
+                state = self._read()
+                if marker != (state["suite_digest"] + "\n").encode() or not self.path.exists():
                     raise BudgetError("missing_budget_or_suite_marker_mismatch")
             else:
                 initial = self._read()
@@ -85,12 +87,35 @@ class WorkflowBudget:
             state = json.loads(raw, object_pairs_hook=_unique)
         except (UnicodeError, ValueError) as error:
             raise BudgetError("invalid_budget") from error
-        if (not isinstance(state, dict) or set(state) != {"schema_version", "suite_digest", "sessions", "requests"}
-                or type(state["schema_version"]) is not int or state["schema_version"] != 1
-                or state["suite_digest"] != self.suite_digest
+        extension = state.get("extension") if isinstance(state, dict) else None
+        fields = {"schema_version", "suite_digest", "sessions", "requests"}
+        if extension is not None:
+            fields.add("extension")
+            if (not isinstance(extension, dict) or set(extension) != {
+                    "collector_digest", "request_limit", "approval_ref", "sessions_before", "requests_before"}
+                    or not isinstance(extension["collector_digest"], str)
+                    or not re.fullmatch(r"[0-9a-f]{64}", extension["collector_digest"])
+                    or type(extension["request_limit"]) is not int
+                    or not REQUEST_LIMIT < extension["request_limit"] <= MAX_REQUEST_LIMIT
+                    or not isinstance(extension["approval_ref"], str)
+                    or not re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,512}", extension["approval_ref"])
+                    or type(extension["sessions_before"]) is not int
+                    or not 0 <= extension["sessions_before"] <= SESSION_LIMIT
+                    or type(extension["requests_before"]) is not int
+                    or not 0 <= extension["requests_before"] <= REQUEST_LIMIT):
+                raise BudgetError("invalid_budget_extension")
+        if (not isinstance(state, dict) or set(state) != fields
+                or type(state["schema_version"]) is not int
+                or state["schema_version"] != (2 if extension is not None else 1)
+                or not isinstance(state["suite_digest"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", state["suite_digest"])
+                or self.suite_digest != (extension["collector_digest"] if extension else state["suite_digest"])
                 or not isinstance(state["sessions"], list) or len(state["sessions"]) > SESSION_LIMIT
-                or not isinstance(state["requests"], list) or len(state["requests"]) > REQUEST_LIMIT):
-            raise BudgetError("invalid_budget_contract")
+                or not isinstance(state["requests"], list)
+                or len(state["requests"]) > (extension["request_limit"] if extension else REQUEST_LIMIT)
+                or extension and (len(state["sessions"]) < extension["sessions_before"]
+                                  or len(state["requests"]) < extension["requests_before"])):
+            raise BudgetError("invalid_budget_contract_or_collector_mismatch")
         ids = set()
         for session in state["sessions"]:
             if (not isinstance(session, dict) or set(session) != {"id", "label"}
@@ -144,7 +169,7 @@ class WorkflowBudget:
             state = self._read()
             if session_id not in {entry["id"] for entry in state["sessions"]}:
                 raise BudgetError("unreserved_session")
-            if len(state["requests"]) >= REQUEST_LIMIT:
+            if len(state["requests"]) >= state.get("extension", {}).get("request_limit", REQUEST_LIMIT):
                 raise BudgetError("workflow_request_budget_exhausted")
             number = len(state["requests"]) + 1
             state["requests"].append({"number": number, "session": session_id, "kind": kind})
@@ -154,3 +179,24 @@ class WorkflowBudget:
     def snapshot(self):
         with self._locked():
             return self._read()
+
+    def extend(self, collector_digest, request_limit, approval_ref, *, expected_sessions, expected_requests):
+        if (not isinstance(collector_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", collector_digest)
+                or collector_digest == self.suite_digest
+                or type(request_limit) is not int or not REQUEST_LIMIT < request_limit <= MAX_REQUEST_LIMIT
+                or not isinstance(approval_ref, str) or not re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,512}", approval_ref)
+                or type(expected_sessions) is not int or type(expected_requests) is not int):
+            raise BudgetError("invalid_reviewed_budget_extension")
+        with self._locked():
+            state = self._read()
+            if state["schema_version"] != 1:
+                raise BudgetError("budget_already_extended")
+            if len(state["sessions"]) != expected_sessions or len(state["requests"]) != expected_requests:
+                raise BudgetError("budget_extension_counts_changed")
+            state["schema_version"] = 2
+            state["extension"] = {"collector_digest": collector_digest, "request_limit": request_limit,
+                                  "approval_ref": approval_ref, "sessions_before": expected_sessions,
+                                  "requests_before": expected_requests}
+            # Keep the original marker and all reservations; one atomic commit is recoverable.
+            self._save(state)
+            return state

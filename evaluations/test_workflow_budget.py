@@ -20,6 +20,57 @@ def reserve(directory, session):
 
 
 class WorkflowBudgetTests(unittest.TestCase):
+    def test_reviewed_extension_preserves_original_marker_and_every_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = WorkflowBudget(directory, DIGEST)
+            session = original.reserve_session("before:P1")
+            original.reserve_request(session, "responses")
+            before = original.snapshot()
+            marker = (Path(directory) / "workflow-budget.lock").read_bytes()
+            with self.assertRaisesRegex(BudgetError, "counts_changed"):
+                original.extend("b" * 64, 160, "execution.md", expected_sessions=1, expected_requests=0)
+            self.assertEqual(original.snapshot(), before)
+            state = original.extend("b" * 64, 160, "execution.md", expected_sessions=1, expected_requests=1)
+            self.assertEqual(state["sessions"], before["sessions"])
+            self.assertEqual(state["requests"], before["requests"])
+            self.assertEqual((Path(directory) / "workflow-budget.lock").read_bytes(), marker)
+            updated = WorkflowBudget(directory, "b" * 64)
+            for number in range(2, 161):
+                self.assertEqual(updated.reserve_request(session, "responses"), number)
+            with self.assertRaisesRegex(BudgetError, "request_budget_exhausted"):
+                updated.reserve_request(session, "compact")
+            with self.assertRaisesRegex(BudgetError, "mismatch"):
+                original.snapshot()
+            self.assertEqual(len(updated.snapshot()["requests"]), 160)
+
+    def test_extension_committed_before_directory_sync_failure_recovers_without_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = WorkflowBudget(directory, DIGEST)
+            original.reserve_session("fixture")
+            native_fsync = os.fsync
+            def fsync(fd):
+                if stat.S_ISDIR(os.fstat(fd).st_mode):
+                    raise OSError("synthetic extension sync failure")
+                native_fsync(fd)
+            with mock.patch("workflow_budget.os.fsync", side_effect=fsync):
+                with self.assertRaises(OSError):
+                    original.extend("b" * 64, 160, "execution.md", expected_sessions=1, expected_requests=0)
+            state = WorkflowBudget(directory, "b" * 64).snapshot()
+            self.assertEqual(state["suite_digest"], DIGEST)
+            self.assertEqual(state["extension"]["request_limit"], 160)
+            self.assertEqual(len(state["sessions"]), 1)
+            self.assertEqual(state["requests"], [])
+
+    def test_bad_extensions_never_write_or_relax_the_original_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            budget.reserve_session("fixture")
+            before = budget.path.read_bytes()
+            for limit in (True, 48, 161, -1):
+                with self.assertRaisesRegex(BudgetError, "invalid_reviewed"):
+                    budget.extend("b" * 64, limit, "execution.md", expected_sessions=1, expected_requests=0)
+                self.assertEqual(budget.path.read_bytes(), before)
+
     def test_request_49_and_session_17_are_rejected_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:
             budget = WorkflowBudget(directory, DIGEST)
