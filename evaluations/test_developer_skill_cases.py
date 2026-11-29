@@ -1,7 +1,9 @@
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import developer_skill_cases as suite
 import run_codex_cases as driver
@@ -9,6 +11,28 @@ from workflow_budget import BudgetError, WorkflowBudget
 
 
 class DeveloperSkillCasesTests(unittest.TestCase):
+    def test_suite_can_bind_distinct_source_revisions_to_one_verified_collection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            binary = root / "codex"
+            binary.write_bytes(b"fixture")
+            manifest = root / "manifest.json"
+            record = {
+                "approval_ref": "execution.md", "provider": {},
+                "binary_sha256": hashlib.sha256(b"fixture").hexdigest(),
+                "profiles": {"baseline": "a" * 40, "candidate": "b" * 40, "installed": "c" * 40},
+                "inventory_sha256": {"baseline": "0" * 64, "candidate": "1" * 64, "installed": "1" * 64},
+                "collection_sha256": "2" * 64,
+            }
+            with patch.object(suite.shutil, "which", return_value=str(binary)), \
+                    patch.object(suite, "provider_identity", return_value=({}, {})):
+                manifest.write_text(json.dumps(record))
+                manifest.chmod(0o600)
+                self.assertEqual(suite.load_suite(manifest, root)[0], record)
+                manifest.write_text(json.dumps({**record, "collection_sha256": None}))
+                with self.assertRaisesRegex(ValueError, "invalid_developer_skill_suite"):
+                    suite.load_suite(manifest, root)
+
     def test_inventory_normalizes_only_order_and_mapped_paths(self):
         rows = [{"name": "git", "enabled": True, "path": "/home/git/SKILL.md"},
                 {"name": "other", "enabled": True, "pluginId": "other@catalog"}]

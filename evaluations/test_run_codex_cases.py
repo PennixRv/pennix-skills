@@ -122,7 +122,7 @@ class EvaluationDriverTests(unittest.TestCase):
         positive = {x["skills_after"][0] for x in scenarios if x["kind"] == "scenario-positive"}
         negative = {x["skills_after"][0] for x in scenarios if x["kind"] == "scenario-negative"}
         self.assertEqual(positive, negative)
-        self.assertEqual(23, len(positive))
+        self.assertEqual(27, len(positive))
         self.assertEqual(8, sum(x["kind"] == "scenario-combination" for x in scenarios))
         documents = [x for x in data["cases"] if x.get("suite") == "document-reading"]
         self.assertEqual({"docx", "pdf", "pptx", "xlsx"},

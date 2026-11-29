@@ -45,15 +45,18 @@ def load_suite(path, provider_home):
     manifest = _json(path)
     profiles = manifest.get("profiles", {})
     inventories = manifest.get("inventory_sha256", {})
-    if (set(manifest) != {"approval_ref", "binary_sha256", "profiles", "provider", "inventory_sha256"}
-            or set(profiles) != PHASES or profiles["candidate"] != profiles["installed"]
+    if (set(manifest) != {"approval_ref", "binary_sha256", "profiles", "provider",
+                         "inventory_sha256", "collection_sha256"}
+            or set(profiles) != PHASES
+            or not isinstance(manifest["collection_sha256"], str)
+            or not re.fullmatch(r"[a-f0-9]{64}", manifest["collection_sha256"])
             or set(inventories) != PHASES or inventories["candidate"] != inventories["installed"]
             or inventories["baseline"] == inventories["candidate"]
             or any(not isinstance(rev, str) or not re.fullmatch(r"[a-f0-9]{64}", rev)
                    for rev in inventories.values())
-            or profiles["baseline"] == profiles["candidate"]
             or any(not isinstance(rev, str) or not re.fullmatch(r"[a-f0-9]{40}", rev)
-                   for rev in profiles.values())):
+                   for rev in profiles.values())
+            or profiles["baseline"] in {profiles["candidate"], profiles["installed"]}):
         raise ValueError("invalid_developer_skill_suite")
     binary = Path(shutil.which("codex")).resolve(strict=True)
     with binary.open("rb") as stream:
@@ -123,6 +126,8 @@ def run(args):
         "cases": {args.case: {**data, "case": case}},
         "sources": {"pennix-skills": manifest["profiles"][phase]},
     }}}, phase, args.case, suite="developer-skills")
+    if phase != "baseline" and identity["collection_digest"] != manifest["collection_sha256"]:
+        raise ValueError("developer_skill_collection_content_changed")
     home, workspace = Path(fixture["home"]), Path(fixture["workspace"])
     public = manifest["provider"]
 

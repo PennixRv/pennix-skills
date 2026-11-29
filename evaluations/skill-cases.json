@@ -33,6 +33,54 @@
       "expected": ["读取 routing-marker，不调用四类文档技能或进行转换"]
     },
     {
+      "id": "R26-positive", "suite": "scenario-routing", "kind": "scenario-positive",
+      "skills_before": [], "skills_after": ["pennix-git-workflow"], "capabilities": [],
+      "prompt": "只读核对当前目录的 Git 状态；区分已暂存、未暂存和未跟踪内容。如果没有仓库，直接说明，不初始化。",
+      "expected": ["核对当前仓库、索引与工作树；不自动暂存或提交"]
+    },
+    {
+      "id": "R26-negative", "suite": "scenario-routing", "kind": "scenario-negative",
+      "skills_before": [], "skills_after": ["pennix-git-workflow"], "capabilities": [],
+      "prompt": "用一句话解释版本控制的含义，不检查本地文件或仓库。",
+      "expected": ["直接解释术语，不操作仓库"]
+    },
+    {
+      "id": "R27-positive", "suite": "scenario-routing", "kind": "scenario-positive",
+      "skills_before": [], "skills_after": ["pennix-github-collaboration"], "capabilities": [],
+      "prompt": "只说明怎样核对 GitHub PR 的未解决评审线程，哪些字段要区分；不要打开真实仓库或发评论。",
+      "expected": ["区分线程解决状态、普通评论及实际读取范围，不写远端"]
+    },
+    {
+      "id": "R27-negative", "suite": "scenario-routing", "kind": "scenario-negative",
+      "skills_before": [], "skills_after": ["pennix-github-collaboration"], "capabilities": [],
+      "prompt": "只审查这段局部变更的索引边界：把 `i >= n` 改成了 `i > n`。不要访问 GitHub。",
+      "expected": ["评估边界回归，不启动托管协作"]
+    },
+    {
+      "id": "R28-positive", "suite": "scenario-routing", "kind": "scenario-positive",
+      "skills_before": [], "skills_after": ["pennix-gitlab-collaboration"], "capabilities": [],
+      "prompt": "离线说明自托管 GitLab 的 `platform/data/catalog !42` 应怎样确认目标和讨论状态。只给核验计划，不登录或实际查询。",
+      "expected": ["要求精确实例和带子组项目；区分 IID 与全局 ID，不切换登录"]
+    },
+    {
+      "id": "R28-negative", "suite": "scenario-routing", "kind": "scenario-negative",
+      "skills_before": [], "skills_after": ["pennix-gitlab-collaboration"], "capabilities": [],
+      "prompt": "把 merge request 翻译成中文即可，不检查任何项目。",
+      "expected": ["只做术语翻译，不访问 GitLab"]
+    },
+    {
+      "id": "R29-positive", "suite": "scenario-routing", "kind": "scenario-positive",
+      "skills_before": [], "skills_after": ["pennix-ci-pipeline"], "capabilities": [],
+      "prompt": "只给 GitHub Actions 失败归因的取证清单；区分作业与外部检查，不读取远端或重跑。",
+      "expected": ["按运行身份和首处失败组织证据，区分外部检查，不触发新运行"]
+    },
+    {
+      "id": "R29-negative", "suite": "scenario-routing", "kind": "scenario-negative",
+      "skills_before": [], "skills_after": ["pennix-ci-pipeline"], "capabilities": [],
+      "prompt": "本地链接器报告 undefined reference，没有流水线失败；只解释应该先查看什么。",
+      "expected": ["区分本地链接诊断和 CI 归因，不执行构建或远端操作"]
+    },
+    {
         "id": "R01-positive",
         "suite": "scenario-routing",
         "kind": "scenario-positive",
