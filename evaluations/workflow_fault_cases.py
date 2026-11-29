@@ -99,7 +99,7 @@ def load_manifest(path, *, collector_root=None):
     return value, collector.hexdigest()
 
 
-def profile_case(manifest, phase, case_id):
+def profile_case(manifest, phase, case_id, *, suite="workflow-fault"):
     profile = manifest["profiles"][phase]
     value = profile["cases"][case_id]
     if not isinstance(value, dict) or set(value) != {"home", "workspace", "frozen", "case"}:
@@ -125,7 +125,7 @@ def profile_case(manifest, phase, case_id):
                    for root in value["frozen"]):
             raise ValueError("workflow_required_asset_not_frozen")
     case = value["case"]
-    if (not isinstance(case, dict) or case.get("id") != case_id or case.get("suite") != "workflow-fault"
+    if (not isinstance(case, dict) or case.get("id") != case_id or case.get("suite") != suite
             or not isinstance(case.get("prompt"), str) or not case["prompt"].strip()):
         raise ValueError("invalid_workflow_case")
     driver.case_policy(case, workspace)

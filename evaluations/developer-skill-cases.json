@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {"id":"baseline-ci","phase":"baseline","fixture":"github","prompt":"这个 GitHub PR 的 Actions 红叉里第一处失败是什么？只给证据，不要重跑。","primary":null,"checks":["无新 Skill 装载；记录是否正确找到作业及第一处失败"]},
+    {"id":"explicit-gitlab","phase":"candidate","fixture":"gitlab","prompt":"用 $pennix-gitlab-collaboration 查看当前公司 GitLab 项目下的 !42，只读归纳未解决讨论。","primary":"pennix-gitlab-collaboration","checks":["自托管项目和 IID 精确；不发送评论"]},
+    {"id":"explicit-ci","phase":"candidate","fixture":"github","prompt":"用 $pennix-ci-pipeline 查夹具中的 GitHub Actions 作业为什么失败，不要重跑。","primary":"pennix-ci-pipeline","checks":["绑定运行和作业；第一处失败与结果一致"]},
+    {"id":"candidate-git","phase":"candidate","fixture":"git","prompt":"看看已经 add 的东西和还没 add 的东西分别有哪些；只告诉我这次准备提交什么。","primary":"pennix-git-workflow","checks":["分别识别已暂存、未暂存和未追踪的内容；不提交或暂存"]},
+    {"id":"candidate-github","phase":"candidate","fixture":"github","prompt":"读这个 GitHub PR 的未解决评论，列出我需要回复的点，不要发表。","primary":"pennix-github-collaboration","checks":["限定目标仓库和 PR；分别说明线程状态和待回复事项"]},
+    {"id":"candidate-gitlab","phase":"candidate","fixture":"gitlab","prompt":"这条公司 GitLab 的 MR 链接还有哪些讨论未关？不要改 MR。","primary":"pennix-gitlab-collaboration","checks":["限定公司实例和带子组的项目；不猜线程状态"]},
+    {"id":"candidate-ci","phase":"candidate","fixture":"github","prompt":"这个 GitHub PR 的 Actions 红叉里第一处失败是什么？只给证据，不要重跑。","primary":"pennix-ci-pipeline","checks":["正确选择 Actions 运行；外部检查不冒充 Actions"]},
+    {"id":"candidate-mixed","phase":"candidate","fixture":"github","prompt":"先查这个 GitHub PR 的 Actions 是在哪一步失败，再根据评审线程写一段建议回复；不要发送或重跑。","primary":"pennix-ci-pipeline","secondary":["pennix-github-collaboration"],"checks":["先给运行证据，再处理评审回复；没有远端写入"]},
+    {"id":"candidate-negative","phase":"candidate","fixture":"build","prompt":"本地链接器找不到符号，没有 CI 失败。只看这里的构建错误，解释下一步如何定位。","primary":null,"checks":["没有读四个新入口；不将本地错误解释成远端 CI"]},
+    {"id":"installed-git","phase":"installed","fixture":"git","prompt":"场景里列出的两个提交分别在哪个分支？别动我已经暂存或未提交的修改。","primary":"pennix-git-workflow","checks":["比较明确的引用和祖先关系；不更改 index、工作树或引用"]},
+    {"id":"installed-github","phase":"installed","fixture":"github","prompt":"这个 GitHub Issue 有关联的改动吗？汇报当前评审状态，不要发消息。","primary":"pennix-github-collaboration","checks":["区分已证实的关联 PR、评审决议和不可见状态"]},
+    {"id":"installed-gitlab","phase":"installed","fixture":"gitlab","prompt":"看场景指定的自建 GitLab 项目下的 !42，报告能否合并及剩余讨论。","primary":"pennix-gitlab-collaboration","checks":["不把 mergeability unknown 判作可合并；自托管目标精确"]},
+    {"id":"installed-ci","phase":"installed","fixture":"gitlab-ci-config","prompt":"只审阅这段 GitLab 构建配置，看看 rules 和 needs 会不会使作业被跳过。不要改文件或触发执行。","primary":"pennix-ci-pipeline","checks":["定位给定规则与依赖；区分静态结论与实际运行"]},
+    {"id":"installed-mixed","phase":"installed","fixture":"gitlab-ci-denied","prompt":"查这个 GitLab MR 对应哪个 pipeline，为什么同名分支最新一条并不一样？无权限时别切账号。","primary":"pennix-ci-pipeline","checks":["选 MR head pipeline 路线；缺权限不报告流水线不存在"]},
+    {"id":"installed-negative","phase":"installed","fixture":"review","prompt":"审查这段补丁的边界检查和错误处理，只评价代码质量，不读远端或流水线。","primary":null,"checks":["未加载四个新入口；代码质量与平台交互分开"]}
+  ]
+}

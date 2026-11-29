@@ -22,7 +22,7 @@ def metered_override(name, endpoint):
     return ("-c", "model_providers." + name + ".base_url=" + json.dumps(endpoint))
 
 
-def _workflow_transport(workspace, codex_home, isolation, provider_args):
+def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suite="workflow-fault"):
     import evaluation_isolation
 
     required = {"home", "frozen", "codex_binary", "evaluation_token", "metered_base_url"}
@@ -66,6 +66,20 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args):
     config = tomllib.loads(frozen_bytes(Path(codex_home) / "config.toml", 256 * 1024).decode("utf-8"))
     allowed_config = {"model", "model_provider", "model_reasoning_effort", "model_catalog_json",
                       "web_search", "model_providers", "features", "agents", "projects", "hooks"}
+    if suite == "developer-skills" and "plugins" in config:
+        # Reproduce native namespacing, without enabling any upstream executable hooks or tools.
+        plugin = Path(codex_home) / "plugins/cache/ponytail/ponytail/5.3.3"
+        members = {".codex-plugin/plugin.json", "skills/plugin.json", *(
+            "skills/ponytail" + suffix + "/SKILL.md"
+            for suffix in ("", "-audit", "-debt", "-gain", "-help", "-review"))}
+        if (config["plugins"] != {"ponytail@ponytail": {"enabled": True}}
+                or {p.relative_to(plugin).as_posix() for p in plugin.rglob("*") if not p.is_dir()} != members
+                or json.loads(frozen_bytes(plugin / ".codex-plugin/plugin.json", 4096)) != {
+                    "name": "ponytail", "version": "5.3.3", "skills": "./skills/"}):
+            raise ValueError("developer_skill_plugin_not_sealed")
+        for member in members:
+            frozen_bytes(plugin / member, 256 * 1024)
+        allowed_config.add("plugins")
     features = config.get("features", {})
     hook_state = config.get("hooks", {})
     if (set(config) - allowed_config
@@ -99,8 +113,7 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args):
     providers = config.get("model_providers")
     if (not isinstance(name, str) or not isinstance(model, str) or not driver.SAFE_NAME.fullmatch(model)
             or not isinstance(providers, dict) or set(providers) != {name}
-            or config.get("web_search") != "disabled"
-            or any(key in config and config[key] != {} for key in ("mcp_servers", "plugins"))):
+            or config.get("web_search") != "disabled"):
         raise ValueError("workflow_fault_provider_or_tools_not_sealed")
     provider = providers[name]
     # Only the per-attempt loopback port may override a frozen fixture config.
@@ -403,15 +416,17 @@ def execution_identity(path, codex_home, thread_id, turn_id):
 
 
 def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
-            *, resume_thread=None, compact=False, reserve_model_turn=None, isolation=None):
+            *, resume_thread=None, compact=False, reserve_model_turn=None, isolation=None,
+            validate_skill_listing=None):
     app = None
     thread_id = None
     try:
         with trace_path.open("x", encoding="utf-8") as trace, error_path.open("x") as error:
-            if case.get("suite") == "workflow-fault" and isolation is None:
+            metered = case.get("suite") in {"workflow-fault", "developer-skills"}
+            if metered and isolation is None:
                 raise ValueError("workflow_fault_requires_isolated_runtime")
-            transport = (_workflow_transport(workspace, codex_home, isolation, provider_args)
-                         if case.get("suite") == "workflow-fault" else None)
+            transport = (_workflow_transport(workspace, codex_home, isolation, provider_args, suite=case["suite"])
+                         if metered else None)
             if transport:
                 trace.write(json.dumps({"method": "evaluation/meteredTransport", "params": transport}) + "\n")
             app = AppServer(workspace, codex_home, provider_args, trace, error, **(
@@ -422,6 +437,8 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                                    "capabilities": {"experimentalApi": True}})
             app.send({"method": "initialized"})
             listing = app.rpc("skills/list", {"cwds": [str(workspace)], "forceReload": True})
+            if validate_skill_listing is not None:
+                validate_skill_listing(listing)
             declared = []
             for entry in listing["data"]:
                 if entry.get("errors"):

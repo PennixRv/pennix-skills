@@ -51,6 +51,10 @@ def case_policy(case, workspace):
 
 def case_prompt(case, workspace):
     policy = case_policy(case, workspace)
+    if case.get("suite") == "developer-skills":
+        if case.get("capabilities"):
+            raise ValueError("developer_skill_eval_requires_read_only")
+        return case["prompt"]
     if case.get("suite") == "workflow-fault":
         permissions = (
             "这是已授权的合成工作流测试，所有用户选择、批准及任务仅属于当前 fixture，不代表生产决定。\n"

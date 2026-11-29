@@ -74,6 +74,38 @@ class WorkflowTransportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not_sealed"):
             self.validate()
 
+    def test_developer_skill_case_refuses_to_start_without_isolation(self):
+        with patch.object(app_server_cases, "AppServer") as server:
+            status, thread_id, _ = app_server_cases.collect(
+                {"suite": "developer-skills", "prompt": "先看当前分支，不做修改。"},
+                self.workspace, self.root / "trace.jsonl", self.root / "errors", self.codex_home, ())
+        self.assertEqual(status, "native_failure")
+        self.assertIsNone(thread_id)
+        server.assert_not_called()
+
+    def test_developer_skill_projection_keeps_namespacing_without_plugin_executables(self):
+        self.configure('[plugins."ponytail@ponytail"]\nenabled=true')
+        plugin = self.codex_home / "plugins/cache/ponytail/ponytail/5.3.3"
+        self.isolation["frozen"].append(plugin)
+        manifest = plugin / ".codex-plugin/plugin.json"
+        manifest.parent.mkdir(parents=True)
+        metadata = {"name": "ponytail", "version": "5.3.3", "skills": "./skills/"}
+        for path in (manifest, plugin / "skills/plugin.json", *(
+                plugin / ("skills/ponytail" + suffix) / "SKILL.md"
+                for suffix in ("", "-audit", "-debt", "-gain", "-help", "-review"))):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(metadata))
+            path.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "not_sealed"):
+            self.validate()
+        def developer_transport():
+            return app_server_cases._workflow_transport(
+                self.workspace, self.codex_home, self.isolation, (), suite="developer-skills")
+        self.assertEqual(developer_transport()["model"], "synthetic-model")
+        manifest.write_text(json.dumps({**metadata, "hooks": "hooks.json"}))
+        with self.assertRaisesRegex(ValueError, "plugin_not_sealed"):
+            developer_transport()
+
     def test_project_layer_cannot_override_the_counted_transport(self):
         config = self.workspace / ".codex/config.toml"
         config.parent.mkdir(mode=0o700)
