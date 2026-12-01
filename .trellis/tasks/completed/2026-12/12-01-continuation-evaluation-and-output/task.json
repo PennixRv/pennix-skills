@@ -3,7 +3,7 @@
   "name": "continuation-evaluation-and-output",
   "title": "持续推进、输出兼容与四臂真实计量",
   "description": "实施根任务已接受合同 W2；保留原生提问、Ponytail full、16/192 硬预算与父子首次出站计量，根任务持有整体验收。",
-  "status": "in_progress",
+  "status": "completed",
   "dev_type": null,
   "scope": null,
   "package": null,
@@ -11,7 +11,7 @@
   "creator": "penn",
   "assignee": "penn",
   "createdAt": "2026-12-01",
-  "completedAt": null,
+  "completedAt": "2026-12-02",
   "branch": "main",
   "base_branch": "main",
   "worktree_path": null,
@@ -34,8 +34,8 @@
         "task_implementation",
         "delivery_review_and_closeout"
       ],
-      "current_phase_id": "task_implementation",
-      "input_revision": "5",
+      "current_phase_id": null,
+      "input_revision": "9",
       "phases": {
         "goal_exploration_and_requirements": {
           "status": "accepted",
@@ -62,28 +62,52 @@
           }
         },
         "task_implementation": {
-          "status": "active",
-          "input_revision": "5",
-          "artifact_revision": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "artifact_refs": [],
-          "result_revision": "0",
-          "result_ref": null,
-          "outcome_kind": null,
+          "status": "accepted",
+          "input_revision": "6",
+          "artifact_revision": "b8d235093b464f1b176a9a3647860e89168a67857a95815ac16254fd819afb63",
+          "artifact_refs": [
+            "execution.md"
+          ],
+          "result_revision": "1",
+          "result_ref": "execution.md",
+          "outcome_kind": "implementation_result",
           "reason": null,
-          "evidence_refs": [],
-          "acceptance": null
+          "evidence_refs": [
+            "execution.md"
+          ],
+          "acceptance": {
+            "artifact_revision": "b8d235093b464f1b176a9a3647860e89168a67857a95815ac16254fd819afb63",
+            "result_revision": "1",
+            "input_revision": "6",
+            "task_route_revision": "2",
+            "evidence_refs": [
+              "execution.md"
+            ]
+          }
         },
         "delivery_review_and_closeout": {
-          "status": "not_started",
-          "input_revision": "1",
-          "artifact_revision": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
-          "artifact_refs": [],
-          "result_revision": "0",
-          "result_ref": null,
-          "outcome_kind": null,
+          "status": "accepted",
+          "input_revision": "8",
+          "artifact_revision": "20b5bb0b4e1a72ed84317b340729351f527f0e8a8348823214f8afb7bbc877e5",
+          "artifact_refs": [
+            "delivery-review.md"
+          ],
+          "result_revision": "1",
+          "result_ref": "delivery-review.md",
+          "outcome_kind": "delivery_ready",
           "reason": null,
-          "evidence_refs": [],
-          "acceptance": null
+          "evidence_refs": [
+            "execution.md"
+          ],
+          "acceptance": {
+            "artifact_revision": "20b5bb0b4e1a72ed84317b340729351f527f0e8a8348823214f8afb7bbc877e5",
+            "result_revision": "1",
+            "input_revision": "8",
+            "task_route_revision": "2",
+            "evidence_refs": [
+              "execution.md"
+            ]
+          }
         }
       },
       "route_dependency_admission": null,
@@ -93,7 +117,7 @@
         "approval_ref": "prd.md",
         "task_route_revision": "2"
       },
-      "closeout_disposition": null,
+      "closeout_disposition": "delivery_ready",
       "skip_records": {
         "decision_space_construction_and_merging": {
           "reason": "补齐派生实施合同的原生覆盖表和短路线证据；根已接受范围及 D17 授权不变",
