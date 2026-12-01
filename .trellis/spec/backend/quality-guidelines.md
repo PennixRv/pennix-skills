@@ -189,3 +189,4 @@ The existing path is retained for active references; it does not require a backe
 - 完整 Ponytail 各臂保持启用及原生精确信任；B2 的 Taste 明确 disabled，B3 为完整三事件。Main/Sub、全部插件文件、原生 marketplace 和受限 leaf 角色均须封闭校验。新 suite 要求全局 hooks=true，旧 suite 仍拒绝任意新增插件、外部路径、provider、角色或配置。
 - 在当前 Codex 0.172.0 的受限 T2 fixture 中，V2 并发及 code-mode 工具配置位于 features.multi_agent_v2，而非无效顶层表；各臂采用同一显式设置，生产选择不变。code-mode 还需要同目录 root 所有的 codex-code-mode-host：逐文件只读挂载并固定其摘要，不挂载整个安装目录或借此放开权限。
 - 先运行 `python3 -m unittest discover -s evaluations -p 'test_*.py'`：真实 Codex 配本地 fake SSE 验证 V1、code-mode V2 首次出站、compact／resume、并发额度及网络边界；另验证完整资产、混版、未知插件、符号链接、角色污染和源冻结。fake SSE 不消耗真实模型预算，也不证明自然语言体验通过；真实序列仍需人工逐例接受。
+- AppServer 通知会混合父子线程。只有目标 threadId 与当前 turn.id 同时匹配的 turn/completed 才结束主控采集；压缩等待也须核对目标线程及成功终态。其他线程的同步问题不得消费主控预设答复。原始叶子事件完整保留，不能把其完成、命令或报告包装成主控完成；真实协议回归必须先观察叶子终态，再观察父终态，不能按消息文案猜身份。

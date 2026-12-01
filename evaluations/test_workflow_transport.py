@@ -2,6 +2,7 @@ import copy
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import io
 import os
 from pathlib import Path
 import shutil
@@ -319,14 +320,18 @@ class WorkflowTransportTests(unittest.TestCase):
         self.catalog.write_text(json.dumps({"models": [model]}))
 
     def fake_upstream(self, *, interrupt_first=False, question_first=False, capture_mode=False, record_exit=False,
-                      first_command=None, fail_first=False, spawn_first=False, first_code=None):
+                      first_command=None, fail_first=False, spawn_first=False, first_code=None,
+                      finish_leaf_first=False, native_children=None, leaf_observed=None):
         calls = []
+        leaf_finished = leaf_observed or threading.Event()
+        native_children = {} if native_children is None else native_children
         class Upstream(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
 
             def do_POST(self):
-                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                request = json.loads(raw)
                 calls.append({"path": self.path, "auth": self.headers["Authorization"], "model": request["model"]})
                 if spawn_first or first_code is not None:
                     calls[-1]["tools"] = [{key: tool.get(key) for key in ("type", "name")} for tool in request.get("tools", [])]
@@ -338,6 +343,10 @@ class WorkflowTransportTests(unittest.TestCase):
                 if capture_mode:
                     calls[-1]["default_override"] = "synthetic-targeted-default-marker" in json.dumps(request)
                 index = len(calls)
+                child = native_children.get(hashlib.sha256(raw).hexdigest(), False)
+                if finish_leaf_first and index > 1 and not child:
+                    if not leaf_finished.wait(10):
+                        raise RuntimeError("synthetic leaf did not finish")
                 if fail_first and index == 1:
                     body = b'{"error":{"message":"Synthetic upstream unavailable","type":"server_error"}}'
                     self.send_response(503)
@@ -391,6 +400,9 @@ class WorkflowTransportTests(unittest.TestCase):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                if child and leaf_observed is None:
+                    self.wfile.flush()
+                    leaf_finished.set()
 
         upstream = ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
         thread = threading.Thread(target=upstream.serve_forever, daemon=True)
@@ -469,6 +481,59 @@ class WorkflowTransportTests(unittest.TestCase):
 
     def test_native_code_mode_v2_leaf_is_reserved_before_its_first_fake_upstream_request(self):
         self.native_leaf_wire(code_mode=True)
+
+    def test_real_native_collect_waits_for_parent_after_leaf_completed(self):
+        self.native_catalog(code_mode=True)
+        native_children = {}
+        leaf_observed = threading.Event()
+        server, calls = self.fake_upstream(spawn_first="v2", finish_leaf_first=True,
+                                          native_children=native_children, leaf_observed=leaf_observed)
+        budget = WorkflowBudget(self.root, "d" * 64)
+        with MeteredResponses(budget, f"http://127.0.0.1:{server.server_port}/v1",
+                              "fake-parent-terminal-only", "synthetic-model") as meter:
+            session = meter.session("fixture:parent-terminal", native_threads=True)
+            self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
+            self.configure()
+            original = meter.server.RequestHandlerClass.do_POST
+            def capture(handler):
+                raw = handler.rfile.read(int(handler.headers["Content-Length"]))
+                native_children[hashlib.sha256(raw).hexdigest()] = handler.headers.get("x-codex-parent-thread-id") is not None
+                stream = handler.rfile
+                handler.rfile = io.BytesIO(raw)
+                try:
+                    original(handler)
+                finally:
+                    handler.rfile = stream
+            meter.server.RequestHandlerClass.do_POST = capture
+            trace = self.root / "parent-terminal.jsonl"
+            parent_id = []
+            original_next = app_server_cases.AppServer.next
+            def observed_next(app, deadline):
+                message = original_next(app, deadline)
+                if (message.get("method") == "turn/completed" and parent_id
+                        and message.get("params", {}).get("threadId") != parent_id[0]):
+                    leaf_observed.set()
+                return message
+            def bind(native):
+                parent_id.append(native)
+                meter.bind_native(session["session_id"], native)
+            with patch.object(app_server_cases.AppServer, "next", new=observed_next):
+                status, parent, _ = app_server_cases.collect(
+                    {"prompt": "Execute the synthetic parent and leaf fixture."},
+                    self.workspace, trace, self.root / "parent-terminal.errors", self.codex_home,
+                    ("-c", "agents.enabled=true", "-c", "agents.max_depth=1", "-c", "agents.max_threads=1",
+                     "-c", 'agents.default_subagent_model="synthetic-model"',
+                     "-c", 'agents.default_subagent_reasoning_effort="high"',
+                     "-c", "features.multi_agent_v2={enabled=true, non_code_mode_only=false, max_concurrent_threads_per_session=2}"),
+                    isolation=self.isolation, bind_native_thread=bind)
+        self.assertEqual(status, "completed")
+        completed = [json.loads(line)["params"]["threadId"] for line in trace.read_text().splitlines()
+                     if json.loads(line).get("method") == "turn/completed"]
+        self.assertGreaterEqual(len(completed), 2)
+        self.assertNotEqual(completed[0], parent)
+        self.assertEqual(completed[-1], parent)
+        self.assertEqual(len(budget.snapshot()["sessions"]), 2)
+        self.assertEqual(len(budget.snapshot()["requests"]), len(calls))
 
     def test_native_code_mode_does_not_expose_unmetered_network_or_node_imports(self):
         self.native_catalog(code_mode=True)

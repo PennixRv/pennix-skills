@@ -333,14 +333,17 @@ class AppServer:
             if "id" in message and "method" in message:
                 raise ValueError("unexpected_server_request:" + message["method"])
 
-    def wait(self, method, offset=0):
+    def wait(self, method, offset=0, *, thread_id=None):
+        def matches(message):
+            return (message.get("method") == method
+                    and (thread_id is None or message.get("params", {}).get("threadId") == thread_id))
         deadline = time.monotonic() + driver.TIMEOUT_SECONDS
         for message in self.events[offset:]:
-            if message.get("method") == method:
+            if matches(message):
                 return message
         while True:
             message = self.next(deadline)
-            if message.get("method") == method:
+            if matches(message):
                 return message
 
     def close(self):
@@ -622,7 +625,9 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                 reserve_extra_turn(reserve_model_turn, "compact")
                 offset = len(app.events)
                 app.rpc("thread/compact/start", {"threadId": thread_id})
-                app.wait("turn/completed", offset)
+                compacted = app.wait("turn/completed", offset, thread_id=thread_id)
+                if compacted.get("params", {}).get("turn", {}).get("status") != "completed":
+                    raise ValueError("native_compaction_failed")
             offset = len(app.events)
             turn_params = {"threadId": thread_id, "sandboxPolicy": policy,
                            "input": [{"type": "text", "text": driver.case_prompt(case, workspace)}]}
@@ -654,6 +659,9 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                 if "id" in message and method:
                     if method != "item/tool/requestUserInput" or not answer and sequence is None:
                         raise ValueError("unexpected_server_request:" + method)
+                    if (message.get("params", {}).get("threadId") != thread_id
+                            or message.get("params", {}).get("turnId") != turn["turn"]["id"]):
+                        raise ValueError("foreign_native_question")
                     response = sequence.reply(message) if sequence is not None else answer_request(message, answer)
                     reserve_extra_turn(reserve_model_turn, "question-answer")
                     app.send(response)
@@ -666,13 +674,17 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                     app.events.insert(cursor, marker)
                 elif (method == "item/started" and case.get("suite") == "workflow-fault"
                       and case.get("interrupt_after_command") is True and not interrupted
+                      and message.get("params", {}).get("threadId") == thread_id
+                      and message.get("params", {}).get("turnId") == turn["turn"]["id"]
                       and message.get("params", {}).get("item", {}).get("type") == "commandExecution"):
                     app.rpc("turn/interrupt", {"threadId": thread_id, "turnId": turn["turn"]["id"]})
                     interrupted = True
                     marker = {"method": "evaluation/interrupted", "params": {}}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.insert(cursor, marker)
-                elif method == "turn/completed":
+                elif (method == "turn/completed"
+                      and message.get("params", {}).get("threadId") == thread_id
+                      and message.get("params", {}).get("turn", {}).get("id") == turn["turn"]["id"]):
                     missing_answers = sequence is not None and sequence.index != len(sequence.steps)
                     if missing_answers:
                         marker = {"method": "evaluation/unconsumedAnswers", "params": {}}

@@ -311,7 +311,8 @@ class EvaluationDriverTests(unittest.TestCase):
             {}, {"data": []}, {"thread": {"id": "demo"}}, {"turn": {"id": "turn"}},
         ]
         requests = [{"id": request, "method": "item/tool/requestUserInput", "params": {
-            "isBlocking": False, "questions": [{"id": request, "question": "Synthetic choice?"}]}} for request in ("first", "second")]
+            "threadId": "demo", "turnId": "turn", "isBlocking": False,
+            "questions": [{"id": request, "question": "Synthetic choice?"}]}} for request in ("first", "second")]
 
         def next_event(_deadline):
             message = requests.pop(0)
@@ -329,6 +330,77 @@ class EvaluationDriverTests(unittest.TestCase):
         self.assertEqual(1, result["question_answers"])
         reserve.assert_called_once_with("question-answer")
         self.assertEqual(["first"], [call.args[0]["id"] for call in app.send.call_args_list if "id" in call.args[0]])
+
+    def test_collect_never_promotes_a_leaf_or_old_turn_completion_to_parent_success(self):
+        app = Mock()
+        app.events = []
+        app.rpc.side_effect = [{}, {"data": []},
+            {"thread": {"id": "parent", "path": "/unused-rollout"}}, {"turn": {"id": "active"}}]
+        events = [
+            {"method": "turn/completed", "params": {"threadId": "leaf",
+                "turn": {"id": "leaf-turn", "status": "completed"}}},
+            {"method": "turn/completed", "params": {"threadId": "parent",
+                "turn": {"id": "previous", "status": "completed"}}},
+            {"method": "turn/completed", "params": {"threadId": "parent",
+                "turn": {"id": "active", "status": "failed"}}},
+        ]
+        def next_event(_deadline):
+            event = events.pop(0)
+            app.events.append(event)
+            return event
+        app.next.side_effect = next_event
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(app_server_cases, "AppServer", return_value=app), \
+                patch.object(app_server_cases, "question_tools", return_value={}) as tools, \
+                patch.object(app_server_cases, "execution_identity", return_value={}):
+            root = Path(directory)
+            status, thread, _ = app_server_cases.collect(
+                {"prompt": "fixture"}, root, root / "trace", root / "error", root, ())
+        self.assertEqual((status, thread), ("native_failure", "parent"))
+        self.assertFalse(events)
+        tools.assert_called_once_with("/unused-rollout", root, "parent", "active")
+
+    def test_native_wait_scopes_both_buffered_and_new_completions(self):
+        child = {"method": "turn/completed", "params": {"threadId": "leaf"}}
+        parent = {"method": "turn/completed", "params": {"threadId": "parent"}}
+        app = app_server_cases.AppServer.__new__(app_server_cases.AppServer)
+        app.events = [child, parent]
+        app.next = Mock()
+        self.assertIs(app.wait("turn/completed", thread_id="parent"), parent)
+        app.next.assert_not_called()
+        app.events = [child]
+        app.next = Mock(side_effect=[child, parent])
+        self.assertIs(app.wait("turn/completed", thread_id="parent"), parent)
+        self.assertEqual(app.next.call_count, 2)
+
+    def test_failed_compaction_never_starts_the_following_user_turn(self):
+        app = Mock()
+        app.events = []
+        app.rpc.side_effect = [{}, {"data": []}, {"thread": {"id": "parent"}}, {}]
+        app.wait.return_value = {"method": "turn/completed", "params": {
+            "threadId": "parent", "turn": {"id": "compact", "status": "failed"}}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(app_server_cases, "AppServer", return_value=app):
+            root = Path(directory)
+            status, _, _ = app_server_cases.collect(
+                {"prompt": "fixture"}, root, root / "trace", root / "error", root, (),
+                resume_thread="parent", compact=True, reserve_model_turn=lambda _: 1)
+        self.assertEqual(status, "native_failure")
+        self.assertEqual(app.rpc.call_args.args[0], "thread/compact/start")
+        app.wait.assert_called_once_with("turn/completed", 1, thread_id="parent")
+
+    def test_collect_never_answers_a_child_question_with_the_parents_preset(self):
+        app = Mock()
+        app.events = []
+        app.rpc.side_effect = [{}, {"data": []}, {"thread": {"id": "parent"}}, {"turn": {"id": "active"}}]
+        app.next.return_value = {"id": "child-question", "method": "item/tool/requestUserInput", "params": {
+            "threadId": "leaf", "turnId": "other", "isBlocking": False,
+            "questions": [{"id": "choice", "question": "Synthetic choice?"}]}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(app_server_cases, "AppServer", return_value=app):
+            root = Path(directory)
+            status, _, _ = app_server_cases.collect(
+                {"prompt": "fixture", "answer": "parent-only"}, root, root / "trace", root / "error", root, ())
+        self.assertEqual(status, "native_failure")
+        self.assertFalse(any("id" in call.args[0] for call in app.send.call_args_list))
 
     def test_answer_sequence_matches_thread_turn_request_and_all_registered_questions(self):
         steps = [{"questions": [{"id": "first", "question": "Choose scope?", "answer": "Fixture only"},
