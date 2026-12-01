@@ -97,6 +97,9 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
         expected_features = ({"default_mode_request_user_input": True, "hooks": True,
                               "multi_agent_v2": {"enabled": True, "non_code_mode_only": False,
                                                 "max_concurrent_threads_per_session": 2}},)
+    if continuation is not None:
+        # The existing config owner also records its explicitly disabled goals field.
+        expected_features += tuple({**entry, "goals": False} for entry in expected_features)
     if (set(config) - allowed_config
             or features not in expected_features
             or not isinstance(hook_state, dict) or set(hook_state) - {"state"}

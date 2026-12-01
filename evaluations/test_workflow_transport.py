@@ -187,6 +187,19 @@ class WorkflowTransportTests(unittest.TestCase):
             app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
                                                  suite="workflow-continuation")
 
+    def test_continuation_accepts_only_the_owners_disabled_goals_field(self):
+        import tomlkit
+        config, _ = self.continuation("B1")
+        config["features"]["goals"] = False
+        self.config.write_text(tomlkit.dumps(config))
+        app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                             suite="workflow-continuation")
+        config["features"]["goals"] = True
+        self.config.write_text(tomlkit.dumps(config))
+        with self.assertRaisesRegex(ValueError, "not_sealed"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+
     def test_seal_binds_the_only_provider_fixed_catalog_and_public_identity(self):
         self.assertEqual(self.validate(), {"model": "synthetic-model", "provider": "fixture",
             "catalog_sha256": hashlib.sha256(self.catalog.read_bytes()).hexdigest()})
