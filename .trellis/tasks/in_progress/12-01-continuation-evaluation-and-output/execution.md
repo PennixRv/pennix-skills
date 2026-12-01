@@ -36,3 +36,5 @@ V2 code-mode 探针进一步发现旧 bubblewrap 入口只挂载 Codex 主程序
 - 旧 collector、原始模型轨迹和计数保留。后续对修正 collector 的审阅仍采用原生 WorkflowBudget／CLI，保持 16／192，不清账；已完成的无叶子 T1 输入不变，错误的 T2 主控完成标记作废，仅可复用有独立原生终态的叶子证据。评测器变化不要求重新确认需求基线，不把未通过的体验判为通过。
 - 根用户 D18 明确授权为完整正确验证按需任意扩展额度，直接继续且不回退进度、不判定基线变更。原生 owner 已在同一 12 槽／115 次账上先提升请求上限至 256；所有旧请求、绑定与原始 suite marker 逐项保持一致。后续同目的额度不重复索取批准，仍保持前置计量及真实证据。
 - 独立复核正式入口预留与实际叶子 rollout：新增 `resume_session(..., native_threads=True)`，使预留但尚未绑定的入口也先拒绝出站；保留旧调用默认。真实 B1 叶子是原生 fork，自身 session_meta 后附带所声明父线程的历史 metadata，旧审计取最后 metadata 因而误拒绝。现锚定首条自身身份、只接受明确祖先链并以自身 provider 审计，拒绝无关、重复、循环元数据；不按名称重建身份。最终 evaluations 93 项／3 跳过通过，日志 `/tmp/continuation-native-fork-tests.log`。B0／B1 已完成叶子的实际模型、provider、high effort 及终态均单独核实，不再派发替代叶子。
+- D18 允许后续扩额；为保留全部失败请求并完成剩余矩阵与正式入口，将既有受审阅请求硬上界从 256 提至 1024，读取上界对应提升，旧默认／会话数／身份保护不变。新增实际写满 1024、重启回读、marker／既有请求保留及第 1025 次拒绝测试。最新全量 evaluations 为 94 项、3 跳过，无失败，日志 `/tmp/continuation-evaluation-large-budget-tests.log`。本地真实账仍先保持 256，运行结束后再以原生精确计数审阅扩额；未手改 ledger。
+- 正式源码 CI 的 evaluations 入口改为 unittest discover 全集，避免只运行单个旧 driver 文件漏掉新增 Meter／预算／冻结配置回归；沿既有只读 job、权限和依赖，不新增安装、发布或凭据。

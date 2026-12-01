@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from workflow_budget import BudgetError, WorkflowBudget
+from workflow_budget import MAX_REQUEST_LIMIT, BudgetError, WorkflowBudget
 
 DIGEST = "a" * 64
 
@@ -118,7 +118,7 @@ class WorkflowBudgetTests(unittest.TestCase):
             budget = WorkflowBudget(directory, DIGEST)
             budget.reserve_session("fixture")
             before = budget.path.read_bytes()
-            for limit in (True, 48, 257, -1):
+            for limit in (True, 48, MAX_REQUEST_LIMIT + 1, -1):
                 with self.assertRaisesRegex(BudgetError, "invalid_reviewed"):
                     budget.extend("b" * 64, limit, "execution.md", expected_sessions=1, expected_requests=0)
                 self.assertEqual(budget.path.read_bytes(), before)
@@ -142,6 +142,27 @@ class WorkflowBudgetTests(unittest.TestCase):
                 current.reserve_request(session, "responses")
             with self.assertRaisesRegex(BudgetError, "mismatch"):
                 updated.snapshot()
+
+    def test_authorized_large_review_preserves_history_and_reopens_at_exact_limit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            original = WorkflowBudget(directory, DIGEST)
+            session = original.reserve_session("fixture")
+            original.reserve_request(session, "responses")
+            before = original.snapshot()
+            marker = (Path(directory) / "workflow-budget.lock").read_bytes()
+            original.extend("b" * 64, 1024, "decisions.md@D18",
+                            expected_sessions=1, expected_requests=1)
+            current = WorkflowBudget(directory, "b" * 64)
+            for number in range(2, 1025):
+                self.assertEqual(current.reserve_request(session, "responses"), number)
+            reopened = WorkflowBudget(directory, "b" * 64)
+            state = reopened.snapshot()
+            self.assertEqual(state["sessions"], before["sessions"])
+            self.assertEqual(state["requests"][:1], before["requests"])
+            self.assertEqual(len(state["requests"]), 1024)
+            self.assertEqual((Path(directory) / "workflow-budget.lock").read_bytes(), marker)
+            with self.assertRaisesRegex(BudgetError, "request_budget_exhausted"):
+                reopened.reserve_request(session, "compact")
 
     def test_request_49_and_session_17_are_rejected_across_restarts(self):
         with tempfile.TemporaryDirectory() as directory:
