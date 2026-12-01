@@ -40,3 +40,4 @@ V2 code-mode 探针进一步发现旧 bubblewrap 入口只挂载 Codex 主程序
 - 正式源码 CI 的 evaluations 入口改为 unittest discover 全集，避免只运行单个旧 driver 文件漏掉新增 Meter／预算／冻结配置回归；沿既有只读 job、权限和依赖，不新增安装、发布或凭据。
 - 显式绑定本地已构建 Trellis CLI 后，全部 94 项通过、零跳过。根用户 D19 已接受行为候选及已披露限制，允许继续正式发布与 HomeWSL 重装。
 - 首次公开 CI `46746681088` 的集合／Skill 检查通过，但新全集入口缺少真实 Codex／bubblewrap，触发 29 个 None 路径错误及一个隔离预期错误；不是产品行为失败，不把缺依赖改为跳过。改为 Ubuntu 22.04 原生运行隔离评测，明确安装同一 Codex 0.172.0、bubblewrap、zsh、PyYAML／tomlkit，并从受 npm 完整性校验的根所有安装中定位唯一 native ELF 与 companion。避免嵌套 Docker 的 namespace 限制，不放宽沙箱或 Runner 权限；未提供跨仓 Trellis candidate 的三项仍按原显式条件跳过，本地已完整运行。
+- 第二次 CI `46748272057` 已运行全部 94 项，剩余两个失败：native sandbox 找不到 `codex-linux-sandbox`，中断例没有进入命令执行。确切 `rust-v0.172.0` 的 `codex-rs/arg0/src/lib.rs` 证明该 helper 是同一 native ELF 的原生 argv0 入口；临时 CODEX_HOME 禁止生成 PATH aliases，因此在 CI 的受控安装步骤增加这一根所有标准别名，不改缓存、不关闭 sandbox、不放松断言。再次以真实 CI 核对结果，不将中断问题未经复验便归因。
