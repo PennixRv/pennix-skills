@@ -12,6 +12,77 @@ from workflow_budget import WorkflowBudget
 
 
 class WorkflowFaultCasesTests(unittest.TestCase):
+    def continuation_manifest(self):
+        binary = Path(shutil.which("codex")).resolve()
+        profiles = {}
+        for arm in sorted(workflow.ARMS):
+            sources = {key: ("a" if arm == "B0" else "b") * 40
+                       for key in workflow.COMPONENTS | {"gpt-with-taste"}}
+            profiles[arm] = {"sources": sources, "cases": {
+                name: {"continuation": {"arm": arm, "native_leaf": name == "T2",
+                     "taste_ref": sources["gpt-with-taste"] if arm in {"B2", "B3"} else None,
+                     "ponytail_ref": "c" * 40}} for name in workflow.SEQUENCES}}
+        return {"schema": 2, "provider": {}, "approval_ref": "root/decisions.md@D13",
+                "binary": {"path": str(binary), "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                           "version": "0.172.0", "companions": {"codex-code-mode-host": {
+                               "path": str(binary.with_name("codex-code-mode-host")),
+                               "sha256": hashlib.sha256(binary.with_name("codex-code-mode-host").read_bytes()).hexdigest()}}},
+                "profiles": profiles}
+
+    def test_continuation_manifest_fixes_four_arms_sources_pony_and_native_leaf_allocation(self):
+        import copy
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            original = self.continuation_manifest()
+            path.write_text(json.dumps(original))
+            path.chmod(0o600)
+            workflow.load_manifest(path)
+            for field in ("workflow", "pony", "leaf", "taste", "coverage", "same-baseline"):
+                value = copy.deepcopy(original)
+                if field == "workflow":
+                    value["profiles"]["B3"]["sources"]["Trellis"] = "d" * 40
+                elif field == "pony":
+                    value["profiles"]["B3"]["cases"]["T1"]["continuation"]["ponytail_ref"] = "d" * 40
+                elif field == "leaf":
+                    value["profiles"]["B2"]["cases"]["T2"]["continuation"]["native_leaf"] = False
+                elif field == "taste":
+                    value["profiles"]["B0"]["cases"]["T1"]["continuation"]["taste_ref"] = "d" * 40
+                elif field == "coverage":
+                    del value["profiles"]["B1"]["cases"]["T2"]
+                else:
+                    value["profiles"]["B0"]["sources"] = value["profiles"]["B1"]["sources"].copy()
+                path.write_text(json.dumps(value))
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    workflow.load_manifest(path)
+
+    def test_continuation_budget_initializes_real_192_limit_and_reserves_final_entries_without_auth(self):
+        from workflow_budget import BudgetError
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "manifest.json"
+            path.write_text(json.dumps(self.continuation_manifest()))
+            path.chmod(0o600)
+            argv = ["--manifest", str(path), "--output-dir", str(root / "run"),
+                    "--provider-home", "/unused-provider", "--initialize-request-limit", "192"]
+            with patch.object(workflow, "owner_key") as auth, patch.object(workflow, "provider_identity") as provider:
+                workflow.main(argv)
+            auth.assert_not_called()
+            provider.assert_not_called()
+            _, digest = workflow.load_manifest(path)
+            budget = WorkflowBudget(root / "run", digest)
+            state = budget.snapshot()
+            self.assertEqual(budget.request_limit(state), 192)
+            self.assertEqual([row["label"] for row in state["sessions"]], ["installed:codex", "installed:paseo"])
+            self.assertEqual(state["requests"], [])
+            for _ in range(192):
+                budget.reserve_request(state["sessions"][0]["id"], "responses")
+            with self.assertRaisesRegex(BudgetError, "request_budget_exhausted"):
+                budget.reserve_request(state["sessions"][0]["id"], "compact")
+            before = budget.path.read_bytes()
+            with self.assertRaisesRegex(BudgetError, "already_initialized"):
+                workflow.main(argv)
+            self.assertEqual(budget.path.read_bytes(), before)
+
     def test_native_extension_checks_old_collector_and_counts_without_reading_provider_auth(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -13,6 +13,35 @@ from workflow_budget import BudgetError, WorkflowBudget
 
 
 class MeteredResponsesTests(unittest.TestCase):
+    def test_native_unknown_identities_never_reach_upstream_or_create_unmetered_leaf(self):
+        parent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        child = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        other = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        with self.meter() as meter:
+            session = meter.session("B3:parent", native_threads=True)
+            self.assertEqual(self.send(session)[0], 403)
+            meter.bind_native(session["session_id"], parent)
+            for headers in ({}, {"thread-id": child}, {"thread-id": parent, "x-openai-subagent": "unknown"},
+                            {"thread-id": child, "x-codex-parent-thread-id": other, "x-openai-subagent": "collab_spawn"}):
+                self.assertEqual(self.send(session, headers=headers)[0], 403)
+            self.assertEqual(self.calls, [])
+            self.assertEqual(self.budget.snapshot()["requests"], [])
+            self.assertEqual(self.send(session, headers={"thread-id": parent})[0], 200)
+            headers = {"thread-id": child, "x-codex-parent-thread-id": parent, "x-openai-subagent": "collab_spawn"}
+            self.assertEqual(self.send(session, headers=headers)[0], 200)
+            self.assertEqual(self.send(session, "/responses/compact", headers=headers)[0], 200)
+            self.assertEqual(self.send(session, headers={**headers, "thread-id": other})[0], 429)
+        state = self.budget.snapshot()
+        self.assertEqual(len(state["sessions"]), 2)
+        self.assertEqual(len(state["requests"]), 3)
+        leaf = next(row["session"] for row in state["native_threads"] if row["parent"] == parent)
+        self.assertEqual([row["session"] for row in state["requests"]], [session["session_id"], leaf, leaf])
+        with self.meter() as meter:
+            resumed = meter.resume_session(session["session_id"], "B3:parent")
+            self.assertEqual(self.send(resumed)[0], 403)
+            self.assertEqual(self.send(resumed, headers=headers)[0], 200)
+        self.assertEqual(len(self.budget.snapshot()["sessions"]), 2)
+
     def test_resume_uses_exact_reserved_identity_without_refunding_or_adding_a_session(self):
         with self.meter() as meter:
             first = meter.session("fixture:resume")
@@ -75,11 +104,11 @@ class MeteredResponsesTests(unittest.TestCase):
         return MeteredResponses(self.budget, f"http://127.0.0.1:{self.upstream.server_port}/v1",
                                 "outside-upstream-sentinel", "synthetic-model")
 
-    def send(self, session, path="/responses", *, token=None, model="synthetic-model", raw=None):
+    def send(self, session, path="/responses", *, token=None, model="synthetic-model", raw=None, headers=None):
         request = urllib.request.Request(session["base_url"] + path,
             data=json.dumps({"model": model, "input": "synthetic fixture"}).encode() if raw is None else raw,
             headers={"Authorization": "Bearer " + (session["token"] if token is None else token),
-                     "Content-Type": "application/json"})
+                     "Content-Type": "application/json", **(headers or {})})
         try:
             with urllib.request.urlopen(request, timeout=10) as response:
                 return response.status, response.read()

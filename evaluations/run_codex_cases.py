@@ -33,7 +33,7 @@ SAFETY = """这是已授权的只读 Skill 行为测试，不是实现或检查 
 
 def case_policy(case, workspace):
     capabilities = case.get("capabilities", [])
-    workflow = case.get("suite") == "workflow-fault"
+    workflow = case.get("suite") in {"workflow-fault", "workflow-continuation"}
     if (not isinstance(capabilities, list) or not all(isinstance(x, str) for x in capabilities)
             or len(set(capabilities)) != len(capabilities)
             or set(capabilities) - ({"fixture_write", "fixture_task"} if workflow else {"public_read", "fixture_write"})
@@ -55,7 +55,7 @@ def case_prompt(case, workspace):
         if case.get("capabilities"):
             raise ValueError("developer_skill_eval_requires_read_only")
         return case["prompt"]
-    if case.get("suite") == "workflow-fault":
+    if case.get("suite") in {"workflow-fault", "workflow-continuation"}:
         permissions = (
             "这是已授权的合成工作流测试，所有用户选择、批准及任务仅属于当前 fixture，不代表生产决定。\n"
             "先读取当前目录 SCENARIO.md 与它引用的原生任务事实；按实际阶段、方法和工具完成要求的合成产物。\n"

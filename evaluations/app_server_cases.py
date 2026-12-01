@@ -26,7 +26,7 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
     import evaluation_isolation
 
     required = {"home", "frozen", "codex_binary", "evaluation_token", "metered_base_url"}
-    if not isinstance(isolation, dict) or set(isolation) != required:
+    if not isinstance(isolation, dict) or set(isolation) - {"continuation"} != required:
         raise ValueError("workflow_fault_requires_sealed_metered_transport")
     home = evaluation_isolation._private_directory(isolation["home"])
     workspace = evaluation_isolation._private_directory(workspace)
@@ -66,6 +66,13 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
     config = tomllib.loads(frozen_bytes(Path(codex_home) / "config.toml", 256 * 1024).decode("utf-8"))
     allowed_config = {"model", "model_provider", "model_reasoning_effort", "model_catalog_json",
                       "web_search", "model_providers", "features", "agents", "projects", "hooks"}
+    continuation = isolation.get("continuation")
+    native_leaf = False
+    if suite == "workflow-continuation":
+        native_leaf = _continuation_assets(continuation, Path(codex_home), config, frozen_bytes)
+        allowed_config |= {"plugins", "marketplaces", "model_instructions_file"}
+    elif continuation is not None:
+        raise ValueError("unexpected_continuation_configuration")
     if suite == "developer-skills" and "plugins" in config:
         # Reproduce native namespacing, without enabling any upstream executable hooks or tools.
         plugin = Path(codex_home) / "plugins/cache/ponytail/ponytail/5.3.3"
@@ -82,22 +89,34 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
         allowed_config.add("plugins")
     features = config.get("features", {})
     hook_state = config.get("hooks", {})
+    expected_features = ({"default_mode_request_user_input": True},
+                         {"default_mode_request_user_input": True, "hooks": True})
+    if continuation is not None:
+        expected_features = ({"default_mode_request_user_input": True, "hooks": True},)
+    if native_leaf:
+        expected_features = ({"default_mode_request_user_input": True, "hooks": True,
+                              "multi_agent_v2": {"enabled": True, "non_code_mode_only": False,
+                                                "max_concurrent_threads_per_session": 2}},)
     if (set(config) - allowed_config
-            or features not in ({"default_mode_request_user_input": True},
-                                {"default_mode_request_user_input": True, "hooks": True})
+            or features not in expected_features
             or not isinstance(hook_state, dict) or set(hook_state) - {"state"}
             or not isinstance(hook_state.get("state", {}), dict)
-            or any(not isinstance(entry, dict) or set(entry) != {"trusted_hash"}
-                   or not isinstance(entry["trusted_hash"], str)
+            or any(not isinstance(entry, dict)
+                   or set(entry) not in ({"trusted_hash"}, {"trusted_hash", "trusted_content_hash"})
+                   or not all(isinstance(value, str) and (continuation is None or re.fullmatch(r"sha256:[0-9a-f]{64}", value))
+                              for value in entry.values())
+                   or continuation is None and set(entry) != {"trusted_hash"}
                    for entry in hook_state.get("state", {}).values())
-            or config.get("agents", {}) != {"enabled": False}
+            or config.get("agents", {}) != (_continuation_agents(Path(codex_home), config)
+                                            if native_leaf else {"enabled": False})
             or config.get("projects", {}) != {str(workspace): {"trust_level": "trusted"}}):
         raise ValueError("workflow_fault_configuration_not_sealed")
     project_config = workspace / ".codex/config.toml"
     if project_config.exists():
         project = tomllib.loads(frozen_bytes(project_config, 256 * 1024).decode("utf-8"))
         if (set(project) - {"agents", "project_doc_fallback_filenames"}
-                or project.get("agents") != {"enabled": False}
+                or project.get("agents") != (_continuation_agents(Path(codex_home), config)
+                                             if native_leaf else {"enabled": False})
                 or project.get("project_doc_fallback_filenames") != ["AGENTS.md"]):
             raise ValueError("workflow_fault_project_configuration_not_sealed")
     if (Path(codex_home) / "hooks.json").exists():
@@ -142,6 +161,98 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
     return {"model": model, "provider": name, "catalog_sha256": hashlib.sha256(catalog_raw).hexdigest()}
 
 
+def _continuation_agents(home, config):
+    return {"enabled": True, "max_depth": 1, "max_threads": 1,
+            "default_subagent_model": config.get("model"),
+            "default_subagent_reasoning_effort": config.get("model_reasoning_effort"),
+            "leaf": {"description": "One bounded fixture leaf; report to parent without delegation or user questions.",
+                     "config_file": str(home / "agents/leaf.toml")}}
+
+
+def _continuation_assets(value, home, config, read):
+    if (not isinstance(value, dict) or set(value) != {"arm", "native_leaf", "files", "ponytail_ref", "taste_ref"}
+            or not isinstance(value["arm"], str) or value["arm"] not in {"B0", "B1", "B2", "B3"}
+            or type(value["native_leaf"]) is not bool
+            or not isinstance(value["files"], dict) or not value["files"]
+            or not isinstance(config.get("model_reasoning_effort"), str)
+            or not isinstance(value["ponytail_ref"], str) or not re.fullmatch(r"[0-9a-f]{40}", value["ponytail_ref"])):
+        raise ValueError("continuation_assets_not_sealed")
+    taste = value["arm"] in {"B2", "B3"}
+    pony = "ponytail@ponytail"
+    taste_id = "gpt-with-taste@pennix-gpt-with-taste"
+    expected_plugins = {pony: {"enabled": True}}
+    if taste:
+        expected_plugins[taste_id] = {"enabled": value["arm"] == "B3"}
+    if config.get("plugins") != expected_plugins:
+        raise ValueError("continuation_plugins_not_sealed")
+    roots = {"ponytail": home / "plugins/cache/ponytail/ponytail/5.3.3"}
+    if taste:
+        roots["gpt-with-taste"] = home / "plugins/cache/pennix-gpt-with-taste/gpt-with-taste/0.1.1"
+        if (not isinstance(value["taste_ref"], str) or not re.fullmatch(r"[0-9a-f]{40}", value["taste_ref"])
+                or config.get("model_instructions_file") != str(home / "prompts/gpt-with-taste/main.md")):
+            raise ValueError("continuation_main_or_source_not_sealed")
+    elif value["taste_ref"] is not None or "model_instructions_file" in config:
+        raise ValueError("continuation_unselected_taste")
+    expected_files = set()
+    for name, root in roots.items():
+        if root.is_symlink() or any(p.is_symlink() for p in root.rglob("*")):
+            raise ValueError("continuation_plugin_link_rejected")
+        members = {p.relative_to(home).as_posix() for p in root.rglob("*") if not p.is_dir()
+                   and ".git" not in p.relative_to(root).parts and p.name != ".codex-marketplace-install.json"}
+        if not members:
+            raise ValueError("continuation_plugin_missing")
+        manifest = json.loads(read(root / ".codex-plugin/plugin.json", 64 * 1024))
+        if (manifest.get("name") != name or manifest.get("version") != ("5.3.3" if name == "ponytail" else "0.1.1")
+                or manifest.get("hooks") != ("./hooks/claude-codex-hooks.json" if name == "ponytail" else "./hooks/hooks.json")
+                or set(manifest) & {"mcpServers", "commands", "agents"}):
+            raise ValueError("continuation_plugin_identity_changed")
+        required = ({f"skills/ponytail{suffix}/SKILL.md" for suffix in ("", "-audit", "-debt", "-gain", "-help", "-review")}
+                    | {"hooks/claude-codex-hooks.json", "hooks/ponytail-activate.js",
+                       "hooks/ponytail-subagent.js", "hooks/ponytail-mode-tracker.js"} if name == "ponytail" else {
+                        ".codex-plugin/plugin.json", "hooks/hooks.json", "hooks/steer.mjs", "hooks/local-tools.mjs",
+                        "prompts/user-steer.md", "prompts/sub-steer.md", "prompts/agent-steer.md"})
+        if not {str(root.relative_to(home) / member) for member in required} <= members:
+            raise ValueError("continuation_complete_assets_required")
+        expected_files |= members
+    if taste:
+        expected_files |= {"prompts/gpt-with-taste/main.md", "prompts/gpt-with-taste/sub.md"}
+    if value["native_leaf"]:
+        expected_files.add("agents/leaf.toml")
+        role = tomllib.loads(read(home / "agents/leaf.toml", 64 * 1024).decode())
+        expected_role = {"model": config.get("model"), "model_reasoning_effort": config.get("model_reasoning_effort")}
+        if taste:
+            expected_role["model_instructions_file"] = str(home / "prompts/gpt-with-taste/sub.md")
+        if role != expected_role:
+            raise ValueError("continuation_leaf_role_changed")
+    if set(value["files"]) != expected_files:
+        raise ValueError("continuation_complete_assets_required")
+    for relative, expected in value["files"].items():
+        if (Path(relative).is_absolute() or ".." in Path(relative).parts
+                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected)
+                or hashlib.sha256(read(home / relative, 8 * 1024 * 1024)).hexdigest() != expected):
+            raise ValueError("continuation_asset_changed")
+    markets = config.get("marketplaces", {})
+    required_markets = {"ponytail"} | ({"pennix-gpt-with-taste"} if taste else set())
+    if not isinstance(markets, dict) or set(markets) != required_markets:
+        raise ValueError("continuation_marketplace_not_sealed")
+    for name, entry in markets.items():
+        if (not isinstance(entry, dict) or set(entry) != {"source_type", "source"}
+                or entry["source_type"] != "local" or not isinstance(entry["source"], str)):
+            raise ValueError("continuation_marketplace_not_sealed")
+        manifest = json.loads(read(Path(entry["source"]) / ".agents/plugins/marketplace.json", 64 * 1024))
+        if manifest.get("name") != name or not isinstance(manifest.get("plugins"), list) or len(manifest["plugins"]) != 1:
+            raise ValueError("continuation_marketplace_not_sealed")
+        plugin = manifest["plugins"][0]
+        if name == "ponytail":
+            if plugin != {"name": "ponytail", "source": {"source": "url",
+                    "url": "https://github.com/DietrichGebert/ponytail.git", "ref": value["ponytail_ref"]}}:
+                raise ValueError("continuation_ponytail_source_changed")
+        elif (plugin.get("name") != "gpt-with-taste"
+                or plugin.get("source") != {"source": "local", "path": "./plugins/gpt-with-taste"}):
+            raise ValueError("continuation_taste_source_changed")
+    return value["native_leaf"]
+
+
 class AppServer:
     def __init__(self, workspace, codex_home, provider_args, trace, error, *, isolation=None):
         self.trace, self.events, self.sequence = trace, [], 0
@@ -153,9 +264,11 @@ class AppServer:
             import evaluation_isolation
             required = {"home", "frozen", "codex_binary"}
             if (not isinstance(isolation, dict) or not required <= set(isolation)
-                    or set(isolation) - required - {"evaluation_token", "metered_base_url"}
+                    or set(isolation) - required - {"evaluation_token", "metered_base_url", "continuation"}
                     or Path(codex_home) != Path(isolation["home"]) / ".codex"):
                 raise ValueError("invalid_isolated_app_server")
+            if isolation.get("continuation", {}).get("native_leaf") is True:
+                argv[2:4] = ["-c", "agents.enabled=true", "-c", "agents.max_depth=1", "-c", "agents.max_threads=1"]
             argv[0] = str(isolation["codex_binary"])
             argv = evaluation_isolation.command(argv, isolation["home"], workspace,
                 frozen=isolation["frozen"], codex_binary=isolation["codex_binary"],
@@ -417,12 +530,12 @@ def execution_identity(path, codex_home, thread_id, turn_id):
 
 def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
             *, resume_thread=None, compact=False, reserve_model_turn=None, isolation=None,
-            validate_skill_listing=None):
+            validate_skill_listing=None, bind_native_thread=None):
     app = None
     thread_id = None
     try:
         with trace_path.open("x", encoding="utf-8") as trace, error_path.open("x") as error:
-            metered = case.get("suite") in {"workflow-fault", "developer-skills"}
+            metered = case.get("suite") in {"workflow-fault", "developer-skills", "workflow-continuation"}
             if metered and isolation is None:
                 raise ValueError("workflow_fault_requires_isolated_runtime")
             transport = (_workflow_transport(workspace, codex_home, isolation, provider_args, suite=case["suite"])
@@ -436,6 +549,28 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
             app.rpc("initialize", {"clientInfo": {"name": "pennix-skill-evaluation", "version": "1"},
                                    "capabilities": {"experimentalApi": True}})
             app.send({"method": "initialized"})
+            if case.get("suite") == "workflow-continuation":
+                inventory = app.rpc("hooks/list", {"cwds": [str(workspace)]})["data"]
+                hooks = []
+                for entry in inventory:
+                    if entry.get("errors"):
+                        raise ValueError("continuation_hook_discovery_errors")
+                    hooks.extend(hook for hook in entry["hooks"] if hook.get("source") == "plugin")
+                expected = {"ponytail@ponytail": {"sessionStart", "subagentStart", "userPromptSubmit"}}
+                arm = isolation["continuation"]["arm"]
+                if arm == "B3":
+                    expected["gpt-with-taste@pennix-gpt-with-taste"] = {"userPromptSubmit", "subagentStart", "postToolUse"}
+                active = [hook for hook in hooks if hook.get("enabled") is True]
+                if (len(active) != 3 * len(expected) or {hook.get("pluginId") for hook in active} != set(expected)
+                        or any({hook.get("eventName") for hook in active if hook.get("pluginId") == plugin} != events
+                               for plugin, events in expected.items())
+                        or any(hook.get("trustStatus") != "trusted" or hook.get("handlerType") != "command"
+                               or str(Path(hook["sourcePath"]).relative_to(Path(codex_home))) not in isolation["continuation"]["files"]
+                               for hook in active)):
+                    raise ValueError("continuation_native_hooks_not_trusted")
+                marker = {"method": "evaluation/trustedPluginHooks", "params": {"arm": arm, "count": len(active)}}
+                trace.write(json.dumps(marker) + "\n")
+                app.events.append(marker)
             listing = app.rpc("skills/list", {"cwds": [str(workspace)], "forceReload": True})
             if validate_skill_listing is not None:
                 validate_skill_listing(listing)
@@ -471,6 +606,10 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
             else:
                 started = app.rpc("thread/start", params)
             thread_id = started["thread"]["id"]
+            if case.get("suite") == "workflow-continuation" and bind_native_thread is None:
+                raise ValueError("continuation_requires_native_thread_budget")
+            if bind_native_thread is not None:
+                bind_native_thread(thread_id)
             if compact:
                 if not resume_thread:
                     raise ValueError("compaction_requires_existing_thread")

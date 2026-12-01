@@ -54,6 +54,139 @@ class WorkflowTransportTests(unittest.TestCase):
         return app_server_cases._workflow_transport(
             self.workspace, self.codex_home, self.isolation if isolation is None else isolation, provider_args)
 
+    def continuation(self, arm="B3", native_leaf=False):
+        import tomlkit
+        self.configure('model_reasoning_effort="high"', hooks=True)
+        config = tomlkit.parse(self.config.read_text()).unwrap()
+        proof = {"arm": arm, "native_leaf": native_leaf, "ponytail_ref": "a" * 40,
+                 "taste_ref": "b" * 40 if arm in {"B2", "B3"} else None, "files": {}}
+        config["plugins"] = {"ponytail@ponytail": {"enabled": True}}
+        config["marketplaces"] = {}
+        names = ["ponytail"] + (["gpt-with-taste"] if arm in {"B2", "B3"} else [])
+        for name in names:
+            pony = name == "ponytail"
+            version, market = ("5.3.3", "ponytail") if pony else ("0.1.1", "pennix-gpt-with-taste")
+            root = self.codex_home / f"plugins/cache/{market}/{name}/{version}"
+            hooks = "./hooks/claude-codex-hooks.json" if pony else "./hooks/hooks.json"
+            paths = {".codex-plugin/plugin.json", hooks.removeprefix("./")}
+            if pony:
+                paths |= {f"skills/ponytail{suffix}/SKILL.md" for suffix in ("", "-audit", "-debt", "-gain", "-help", "-review")}
+                paths |= {"hooks/ponytail-activate.js", "hooks/ponytail-subagent.js", "hooks/ponytail-mode-tracker.js"}
+            else:
+                paths |= {"hooks/steer.mjs", "hooks/local-tools.mjs", "prompts/user-steer.md",
+                          "prompts/sub-steer.md", "prompts/agent-steer.md"}
+                config["plugins"]["gpt-with-taste@pennix-gpt-with-taste"] = {"enabled": arm == "B3"}
+            for relative in paths:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps({"name": name, "version": version, "hooks": hooks})
+                                if relative == ".codex-plugin/plugin.json" else "synthetic immutable fixture")
+                path.chmod(0o600)
+            self.isolation["frozen"].append(root)
+            market_root = self.codex_home / market / "marketplace"
+            path = market_root / ".agents/plugins/marketplace.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            plugin = {"name": name, "source": {"source": "url", "url": "https://github.com/DietrichGebert/ponytail.git",
+                                              "ref": proof["ponytail_ref"]}} if pony else {
+                "name": name, "source": {"source": "local", "path": "./plugins/gpt-with-taste"}}
+            path.write_text(json.dumps({"name": market, "plugins": [plugin]}))
+            path.chmod(0o600)
+            config["marketplaces"][market] = {"source_type": "local", "source": str(market_root)}
+            self.isolation["frozen"].append(market_root)
+            for path in root.rglob("*"):
+                if path.is_file():
+                    proof["files"][path.relative_to(self.codex_home).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        for name in ("main", "sub") if arm in {"B2", "B3"} else ():
+            path = self.codex_home / f"prompts/gpt-with-taste/{name}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("synthetic immutable " + name)
+            path.chmod(0o600)
+            self.isolation["frozen"].append(path)
+            proof["files"][path.relative_to(self.codex_home).as_posix()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        if arm in {"B2", "B3"}:
+            config["model_instructions_file"] = str(self.codex_home / "prompts/gpt-with-taste/main.md")
+        if native_leaf:
+            config["agents"] = app_server_cases._continuation_agents(self.codex_home, config)
+            config["features"]["multi_agent_v2"] = {"enabled": True, "non_code_mode_only": False,
+                                                   "max_concurrent_threads_per_session": 2}
+            role = {key: config[key] for key in ("model", "model_reasoning_effort") if key in config}
+            if arm in {"B2", "B3"}:
+                role["model_instructions_file"] = str(self.codex_home / "prompts/gpt-with-taste/sub.md")
+            path = self.codex_home / "agents/leaf.toml"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(tomlkit.dumps(role))
+            path.chmod(0o600)
+            self.isolation["frozen"].append(path)
+            proof["files"]["agents/leaf.toml"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        self.config.write_text(tomlkit.dumps(config))
+        self.isolation["continuation"] = proof
+        return config, proof
+
+    def test_continuation_full_assets_are_sealed_without_loosening_legacy_suite(self):
+        for arm in ("B0", "B1", "B2", "B3"):
+            with self.subTest(arm=arm):
+                # Each arm is a fresh synthetic parser fixture, not an upstream package claim.
+                self.doCleanups()
+                self.setUp()
+                self.continuation(arm)
+                result = app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                              suite="workflow-continuation")
+                self.assertEqual(result["model"], "synthetic-model")
+                with self.assertRaisesRegex(ValueError, "unexpected_continuation"):
+                    self.validate()
+
+    def test_continuation_rejects_extra_plugins_missing_sub_and_changed_bytes(self):
+        import tomlkit
+        config, proof = self.continuation("B3")
+        config["plugins"]["unknown@other"] = {"enabled": True}
+        self.config.write_text(tomlkit.dumps(config))
+        with self.assertRaisesRegex(ValueError, "plugins_not_sealed"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+        del config["plugins"]["unknown@other"]
+        self.config.write_text(tomlkit.dumps(config))
+        sub = self.codex_home / "prompts/gpt-with-taste/sub.md"
+        original = sub.read_bytes()
+        sub.write_bytes(original + b"changed")
+        with self.assertRaisesRegex(ValueError, "asset_changed"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+        sub.write_bytes(original)
+        del proof["files"]["prompts/gpt-with-taste/sub.md"]
+        with self.assertRaisesRegex(ValueError, "complete_assets"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+
+    def test_continuation_leaf_role_cannot_override_provider_model_or_sub(self):
+        import tomlkit
+        config, proof = self.continuation("B2", native_leaf=True)
+        app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                             suite="workflow-continuation")
+        path = self.codex_home / "agents/leaf.toml"
+        role = tomlkit.parse(path.read_text())
+        role["model_provider"] = "outside"
+        path.write_text(role.as_string())
+        proof["files"]["agents/leaf.toml"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "leaf_role_changed"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+
+    def test_continuation_requires_global_hooks_and_rejects_plugin_links(self):
+        import tomlkit
+        config, _ = self.continuation("B1")
+        del config["features"]["hooks"]
+        self.config.write_text(tomlkit.dumps(config))
+        with self.assertRaisesRegex(ValueError, "not_sealed"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+        config["features"]["hooks"] = True
+        self.config.write_text(tomlkit.dumps(config))
+        root = self.codex_home / "plugins/cache/ponytail/ponytail/5.3.3"
+        (root / "foreign-link").symlink_to(self.catalog)
+        with self.assertRaisesRegex(ValueError, "plugin_link"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+
     def test_seal_binds_the_only_provider_fixed_catalog_and_public_identity(self):
         self.assertEqual(self.validate(), {"model": "synthetic-model", "provider": "fixture",
             "catalog_sha256": hashlib.sha256(self.catalog.read_bytes()).hexdigest()})
@@ -147,18 +280,19 @@ class WorkflowTransportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "loopback_meter"):
                 self.validate(isolation)
 
-    def native_catalog(self):
+    def native_catalog(self, *, code_mode=False):
         self.config.unlink()
         native = subprocess.run([str(self.isolation["codex_binary"]), "debug", "models", "--bundled"],
             cwd=self.workspace, env={"HOME": str(self.home), "CODEX_HOME": str(self.codex_home),
                                     "PATH": "/usr/bin:/bin"}, capture_output=True, timeout=20)
         self.assertEqual(native.returncode, 0, native.stderr.decode())
-        model = json.loads(native.stdout)["models"][0]
+        model = next(item for item in json.loads(native.stdout)["models"]
+                     if (item.get("tool_mode") == "code_mode_only") is code_mode)
         model["slug"] = "synthetic-model"
         self.catalog.write_text(json.dumps({"models": [model]}))
 
     def fake_upstream(self, *, interrupt_first=False, question_first=False, capture_mode=False, record_exit=False,
-                      first_command=None, fail_first=False):
+                      first_command=None, fail_first=False, spawn_first=False, first_code=None):
         calls = []
         class Upstream(BaseHTTPRequestHandler):
             def log_message(self, *_args):
@@ -167,6 +301,10 @@ class WorkflowTransportTests(unittest.TestCase):
             def do_POST(self):
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 calls.append({"path": self.path, "auth": self.headers["Authorization"], "model": request["model"]})
+                if spawn_first or first_code is not None:
+                    calls[-1]["tools"] = [{key: tool.get(key) for key in ("type", "name")} for tool in request.get("tools", [])]
+                    calls[-1]["outputs"] = [item for item in request.get("input", [])
+                                           if item.get("type", "").endswith("_output")]
                 if record_exit or first_command is not None:
                     calls[-1]["tool_outputs"] = [item for item in request.get("input", [])
                                                 if item.get("type") == "function_call_output"]
@@ -201,6 +339,16 @@ class WorkflowTransportTests(unittest.TestCase):
                 if first_command is not None and index == 1:
                     message = {"id": "fc_boundary", "call_id": "call_boundary", "type": "function_call",
                                "name": "exec_command", "arguments": json.dumps(first_command)}
+                if spawn_first and index == 1:
+                    message = {"id": "fc_spawn", "call_id": "call_spawn", "type": "function_call",
+                               "name": "spawn_agent", "namespace": "multi_agent_v1", "arguments": json.dumps({
+                                   "message": "Return the synthetic leaf completion.", "agent_type": "default"})}
+                    if spawn_first == "v2":
+                        message = {"id": "fc_spawn", "call_id": "call_spawn", "type": "custom_tool_call",
+                                   "name": "exec", "input": 'const key = Object.keys(tools).find(name => name.endsWith("spawn_agent")); if (!key) throw new Error(JSON.stringify(Object.keys(tools))); text(await tools[key]({task_name: "fixture_leaf", message: "Return the synthetic leaf completion."}));'}
+                if first_code is not None and index == 1:
+                    message = {"id": "fc_code", "call_id": "call_code", "type": "custom_tool_call",
+                               "name": "exec", "input": first_code}
                 events = [
                     {"type": "response.created", "response": {"id": f"resp_{index}", "status": "in_progress"}},
                     {"type": "response.output_item.done", "output_index": 0, "item": message},
@@ -225,6 +373,97 @@ class WorkflowTransportTests(unittest.TestCase):
         self.addCleanup(upstream.shutdown)
         return upstream, calls
 
+    def native_leaf_wire(self, *, code_mode=False):
+        """Protocol research uses only a fake local provider, never a production model."""
+        self.native_catalog(code_mode=code_mode)
+        if not code_mode:
+            catalog = json.loads(self.catalog.read_text())
+            catalog["models"][0]["multi_agent_version"] = "v1"
+            catalog["models"][0]["supports_search_tool"] = False
+            self.catalog.write_text(json.dumps(catalog))
+        upstream, calls = self.fake_upstream(spawn_first="v2" if code_mode else True)
+        budget = WorkflowBudget(self.root, "a" * 64)
+        wire = []
+        with MeteredResponses(budget, f"http://127.0.0.1:{upstream.server_port}/v1",
+                              "fake-protocol-only", "synthetic-model") as meter:
+            session = meter.session("fixture:parent-leaf-protocol", native_threads=True)
+            self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
+            self.configure()
+            original = meter.server.RequestHandlerClass.do_POST
+
+            def capture(handler):
+                wire.append({key.lower(): value for key, value in handler.headers.items()
+                             if key.lower() in {"thread-id", "session-id", "x-codex-parent-thread-id", "x-openai-subagent"}})
+                original(handler)
+
+            meter.server.RequestHandlerClass.do_POST = capture
+            with (self.root / "parent-leaf.jsonl").open("w") as trace, (self.root / "parent-leaf.errors").open("w") as error:
+                app = app_server_cases.AppServer(self.workspace, self.codex_home, (
+                    "-c", "agents.enabled=true", "-c", "agents.max_depth=1", "-c", "agents.max_threads=1",
+                    "-c", "agents.default_subagent_model=\"synthetic-model\"",
+                    "-c", "agents.default_subagent_reasoning_effort=\"high\"",
+                    *(("-c", "features.multi_agent_v2={enabled=true, non_code_mode_only=false, max_concurrent_threads_per_session=2}")
+                      if code_mode else ())),
+                    trace, error, isolation=self.isolation)
+                try:
+                    app.rpc("initialize", {"clientInfo": {"name": "pennix-protocol-fixture", "version": "1"},
+                                           "capabilities": {"experimentalApi": True}})
+                    app.send({"method": "initialized"})
+                    effective = app.rpc("config/read", {})["config"]
+                    self.assertTrue(effective["agents"]["enabled"], effective["agents"])
+                    parent = app.rpc("thread/start", {"cwd": str(self.workspace),
+                        "approvalPolicy": "never", "sandbox": "read-only"})["thread"]["id"]
+                    meter.bind_native(session["session_id"], parent)
+                    app.rpc("turn/start", {"threadId": parent, "input": [
+                        {"type": "text", "text": "Execute the synthetic protocol fixture."}]})
+                    deadline = time.monotonic() + 10
+                    while len({row.get("thread-id") for row in wire}) < 2:
+                        try:
+                            app.next(deadline)
+                        except TimeoutError:
+                            self.fail(json.dumps({"wire": wire, "calls": calls,
+                                "events": app.events[-5:]}, ensure_ascii=False))
+                finally:
+                    app.close()
+        self.assertTrue(calls)
+        self.assertEqual(wire[0]["thread-id"], parent)
+        children = [row for row in wire if row.get("thread-id") != parent]
+        self.assertTrue(children, wire)
+        self.assertTrue(all(row.get("x-codex-parent-thread-id") == parent for row in children), children)
+        self.assertTrue(all(row.get("session-id") == parent for row in children), children)
+        self.assertTrue(all(row.get("x-openai-subagent") == "collab_spawn" for row in children), children)
+        state = budget.snapshot()
+        self.assertEqual(len(state["sessions"]), 2)
+        self.assertEqual(len(state["native_threads"]), 2)
+        self.assertEqual(len({row["session"] for row in state["requests"]}), 2)
+
+    def test_native_parent_and_leaf_have_distinct_wire_thread_ids_before_notifications(self):
+        self.native_leaf_wire()
+
+    def test_native_code_mode_v2_leaf_is_reserved_before_its_first_fake_upstream_request(self):
+        self.native_leaf_wire(code_mode=True)
+
+    def test_native_code_mode_does_not_expose_unmetered_network_or_node_imports(self):
+        self.native_catalog(code_mode=True)
+        script = ('let imported = false; try { await import("node:net"); imported = true; } catch {} '
+                  'text("NETWORK_GLOBALS:" + [typeof fetch, typeof Deno, typeof process, String(imported)].join(","));')
+        upstream, calls = self.fake_upstream(first_code=script)
+        budget = WorkflowBudget(self.root, "8" * 64)
+        with MeteredResponses(budget, f"http://127.0.0.1:{upstream.server_port}/v1",
+                              "fake-network-boundary-only", "synthetic-model") as meter:
+            session = meter.session("fixture:code-mode-boundary", native_threads=True)
+            self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
+            self.configure()
+            status, _, _ = app_server_cases.collect(
+                {"suite": "workflow-fault", "prompt": "Execute the synthetic runtime boundary probe."},
+                self.workspace, self.root / "code-boundary.jsonl", self.root / "code-boundary.errors",
+                self.codex_home, (), isolation=self.isolation,
+                bind_native_thread=lambda thread: meter.bind_native(session["session_id"], thread))
+        self.assertEqual(status, "completed")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("NETWORK_GLOBALS:undefined,undefined,undefined,false", json.dumps(calls[1]["outputs"]))
+        self.assertEqual(len(budget.snapshot()["requests"]), 2)
+
     def test_real_native_app_server_uses_only_the_counted_loopback_with_fake_sse(self):
         self.native_catalog()
         upstream, calls = self.fake_upstream()
@@ -247,6 +486,31 @@ class WorkflowTransportTests(unittest.TestCase):
         self.assertEqual(observations["execution_identity"]["model"], "synthetic-model")
         self.assertEqual(observations["metered_transport"]["provider"], "fixture")
         self.assertNotIn("fake-outside-owner-capability", (self.root / "trace.jsonl").read_text())
+
+    def test_native_code_mode_compaction_preserves_prebound_wire_accounting(self):
+        self.native_catalog(code_mode=True)
+        upstream, calls = self.fake_upstream()
+        budget = WorkflowBudget(self.root, "9" * 64)
+        with MeteredResponses(budget, f"http://127.0.0.1:{upstream.server_port}/v1",
+                              "fake-compaction-only", "synthetic-model") as meter:
+            session = meter.session("fixture:code-mode-compact", native_threads=True)
+            self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
+            self.configure()
+            case = {"suite": "workflow-fault", "prompt": "Return the synthetic completion."}
+            bind = lambda thread: meter.bind_native(session["session_id"], thread)
+            status, thread, _ = app_server_cases.collect(case, self.workspace, self.root / "code-start.jsonl",
+                self.root / "code-start.errors", self.codex_home, (), isolation=self.isolation, bind_native_thread=bind)
+            self.assertEqual(status, "completed")
+            status, resumed, observed = app_server_cases.collect(case, self.workspace, self.root / "code-resume.jsonl",
+                self.root / "code-resume.errors", self.codex_home, (), isolation=self.isolation,
+                bind_native_thread=bind, resume_thread=thread, compact=True, reserve_model_turn=lambda _kind: True)
+            self.assertEqual(status, "completed", (self.root / "code-resume.errors").read_text())
+            self.assertEqual(resumed, thread)
+            self.assertTrue(observed["compaction_observed"])
+            self.assertFalse(meter.denied_identity)
+        self.assertEqual(len(budget.snapshot()["sessions"]), 1)
+        self.assertEqual(len(budget.snapshot()["requests"]), len(calls))
+        self.assertGreaterEqual(len(calls), 3)
 
     def test_native_upstream_failure_is_not_overwritten_by_unconsumed_answers(self):
         self.native_catalog()

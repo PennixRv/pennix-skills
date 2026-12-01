@@ -180,3 +180,12 @@ The existing path is retained for active references; it does not require a backe
 - 回归必须覆盖 false 标志下同步调用、旧 turn 的异步调用不混入新 turn、身份及路径拒绝。
   summary 保留宿主标志与工具计数两类事实；未读取原生工具证据时保持 unknown，
   基线未复现不能改报为修复前失败。评估中未选异步，不代表宿主已技术移除该工具。
+
+### 四臂持续推进评估
+
+- `workflow_fault_cases.py` 的 schema 1 保留 before／after 和 P1–P6；schema 2 使用固定 B0/B1/B2/B3、T1/T2 及相同模型、effort、Ponytail 来源。B1/B2/B3 的组件源码一致，只通过已冻结的 Main/Sub 和 Hook 层分离变量；普通中文方法不靠锁定整句文案证明行为。
+- 新 schema 2 先通过 `--initialize-request-limit 192`，依据 manifest 中真实 approval_ref 初始化本次获准的 16/192 账，并预留 installed:codex／installed:paseo；已有账拒绝重置。复用原 WorkflowBudget 的原子写入和锁，历史 schema 及旧账不迁移、不返还已发送额度。
+- `MeteredResponses.session(..., native_threads=True)` 后，必须在首次出站前通过 `bind_native(session_id, thread_id)` 绑定真实父线程。可选 native_threads 记录保留该对应关系；叶子按 native thread-id、父 header 和 collab_spawn 在首次上游转发前原子预留独立 session。session-id 及 token 继承不构成叶子已计数的证明。未知身份以 403 保护失败拒绝，真实预算不足为 429；重复通知、resume 不增额，第二叶子及更深层派发不放行。
+- 完整 Ponytail 各臂保持启用及原生精确信任；B2 的 Taste 明确 disabled，B3 为完整三事件。Main/Sub、全部插件文件、原生 marketplace 和受限 leaf 角色均须封闭校验。新 suite 要求全局 hooks=true，旧 suite 仍拒绝任意新增插件、外部路径、provider、角色或配置。
+- 在当前 Codex 0.172.0 的受限 T2 fixture 中，V2 并发及 code-mode 工具配置位于 features.multi_agent_v2，而非无效顶层表；各臂采用同一显式设置，生产选择不变。code-mode 还需要同目录 root 所有的 codex-code-mode-host：逐文件只读挂载并固定其摘要，不挂载整个安装目录或借此放开权限。
+- 先运行 `python3 -m unittest discover -s evaluations -p 'test_*.py'`：真实 Codex 配本地 fake SSE 验证 V1、code-mode V2 首次出站、compact／resume、并发额度及网络边界；另验证完整资产、混版、未知插件、符号链接、角色污染和源冻结。fake SSE 不消耗真实模型预算，也不证明自然语言体验通过；真实序列仍需人工逐例接受。

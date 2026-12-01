@@ -19,7 +19,59 @@ def reserve(directory, session):
         return None
 
 
+def reserve_child(arguments):
+    directory, root, parent, child = arguments
+    try:
+        return WorkflowBudget(directory, DIGEST).reserve_native_child(root, parent, child)
+    except BudgetError:
+        return None
+
+
 class WorkflowBudgetTests(unittest.TestCase):
+    def test_native_binding_is_durable_exact_and_child_first_request_is_reserved_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            root = budget.reserve_session("B3:collaboration")
+            parent, child = "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12, "b" * 8 + "-bbbb-bbbb-bbbb-" + "b" * 12
+            budget.bind_native(root, parent)
+            budget.bind_native(root, parent)
+            with ProcessPoolExecutor(max_workers=4) as pool:
+                ids = list(pool.map(reserve_child, [(directory, root, parent, child)] * 8))
+            self.assertEqual(len(set(ids)), 1)
+            self.assertNotIn(None, ids)
+            self.assertEqual(len(budget.snapshot()["sessions"]), 2)
+            reopened = WorkflowBudget(directory, DIGEST)
+            self.assertEqual(reopened.reserve_native_child(root, parent, child), ids[0])
+            reopened.reserve_request(ids[0], "responses")
+            reopened.reserve_request(ids[0], "compact")
+            with self.assertRaisesRegex(BudgetError, "binding_changed"):
+                reopened.bind_native(root, child)
+            with self.assertRaisesRegex(BudgetError, "leaf_count"):
+                reopened.reserve_native_child(root, parent, "c" * 8 + "-cccc-cccc-cccc-" + "c" * 12)
+            with self.assertRaisesRegex(BudgetError, "unbound"):
+                reopened.reserve_native_child(ids[0], child, "d" * 8 + "-dddd-dddd-dddd-" + "d" * 12)
+            self.assertEqual(len(reopened.snapshot()["requests"]), 2)
+
+    def test_native_child_cannot_cross_sixteen_sessions_or_bind_after_first_send(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            root = budget.reserve_session("B1:root")
+            parent = "a" * 8 + "-aaaa-aaaa-aaaa-" + "a" * 12
+            child = "b" * 8 + "-bbbb-bbbb-bbbb-" + "b" * 12
+            budget.bind_native(root, parent)
+            for index in range(15):
+                budget.reserve_session("other:" + str(index))
+            before = budget.path.read_bytes()
+            with self.assertRaisesRegex(BudgetError, "session_budget"):
+                budget.reserve_native_child(root, parent, child)
+            self.assertEqual(budget.path.read_bytes(), before)
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            root = budget.reserve_session("legacy")
+            budget.reserve_request(root, "responses")
+            with self.assertRaisesRegex(BudgetError, "after_first_request"):
+                budget.bind_native(root, parent)
+
     def test_reviewed_extension_preserves_original_marker_and_every_reservation(self):
         with tempfile.TemporaryDirectory() as directory:
             original = WorkflowBudget(directory, DIGEST)

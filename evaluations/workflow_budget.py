@@ -94,6 +94,8 @@ class WorkflowBudget:
             raise BudgetError("invalid_budget") from error
         extension = state.get("extension") if isinstance(state, dict) else None
         fields = {"schema_version", "suite_digest", "sessions", "requests"}
+        if isinstance(state, dict) and "native_threads" in state:
+            fields.add("native_threads")
         if extension is not None:
             fields.add("extension")
             if (not isinstance(extension, dict) or set(extension) != {
@@ -157,6 +159,24 @@ class WorkflowBudget:
                     or not isinstance(request["session"], str) or request["session"] not in ids
                     or not isinstance(request["kind"], str) or request["kind"] not in {"responses", "compact"}):
                 raise BudgetError("invalid_budget_request")
+        native = state.get("native_threads", [])
+        if not isinstance(native, list) or len(native) > SESSION_LIMIT:
+            raise BudgetError("invalid_native_thread_bindings")
+        seen_threads, seen_sessions = set(), set()
+        for binding in native:
+            if (not isinstance(binding, dict) or set(binding) != {"thread", "session", "parent"}
+                    or not self.native_id(binding["thread"]) or binding["thread"] in seen_threads
+                    or not isinstance(binding["session"], str)
+                    or binding["session"] not in ids or binding["session"] in seen_sessions
+                    or binding["parent"] is not None and (
+                        not isinstance(binding["parent"], str) or binding["parent"] not in seen_threads)):
+                raise BudgetError("invalid_native_thread_bindings")
+            seen_threads.add(binding["thread"])
+            seen_sessions.add(binding["session"])
+        roots = {row["thread"] for row in native if row["parent"] is None}
+        children = [row["parent"] for row in native if row["parent"] is not None]
+        if any(parent not in roots for parent in children) or len(children) != len(set(children)):
+            raise BudgetError("native_leaf_depth_or_count_exceeded")
         return state
 
     def _save(self, state):
@@ -186,6 +206,53 @@ class WorkflowBudget:
                 raise BudgetError("workflow_session_budget_exhausted")
             session_id = uuid.uuid4().hex
             state["sessions"].append({"id": session_id, "label": label})
+            self._save(state)
+            return session_id
+
+    @staticmethod
+    def native_id(value):
+        return isinstance(value, str) and re.fullmatch(
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", value) is not None
+
+    def bind_native(self, session_id, thread_id):
+        if not self.native_id(thread_id):
+            raise BudgetError("invalid_native_thread_id")
+        with self._locked():
+            state = self._read()
+            if session_id not in {row["id"] for row in state["sessions"]}:
+                raise BudgetError("unreserved_native_root")
+            bindings = state.setdefault("native_threads", [])
+            desired = {"thread": thread_id, "session": session_id, "parent": None}
+            matches = [row for row in bindings if row["session"] == session_id or row["thread"] == thread_id]
+            if matches:
+                if matches != [desired]:
+                    raise BudgetError("native_root_binding_changed")
+                return
+            if any(row["session"] == session_id for row in state["requests"]):
+                raise BudgetError("native_binding_after_first_request")
+            bindings.append(desired)
+            self._save(state)
+
+    def reserve_native_child(self, root_session, parent, thread_id):
+        if not self.native_id(thread_id) or thread_id == parent:
+            raise BudgetError("invalid_native_child")
+        with self._locked():
+            state = self._read()
+            bindings = state.get("native_threads", [])
+            if {"thread": parent, "session": root_session, "parent": None} not in bindings:
+                raise BudgetError("unbound_native_parent")
+            matches = [row for row in bindings if row["thread"] == thread_id]
+            if matches:
+                if matches[0]["parent"] != parent:
+                    raise BudgetError("native_child_parent_changed")
+                return matches[0]["session"]
+            if any(row["parent"] == parent for row in bindings):
+                raise BudgetError("native_leaf_count_exceeded")
+            if len(state["sessions"]) >= SESSION_LIMIT:
+                raise BudgetError("workflow_session_budget_exhausted")
+            session_id = uuid.uuid4().hex
+            state["sessions"].append({"id": session_id, "label": "native-leaf:" + thread_id})
+            bindings.append({"thread": thread_id, "session": session_id, "parent": parent})
             self._save(state)
             return session_id
 

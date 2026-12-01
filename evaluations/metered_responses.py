@@ -15,6 +15,10 @@ MAX_REQUEST_BYTES = 8 * 1024 * 1024
 MAX_JSON_DEPTH = 128
 
 
+class NativeIdentityError(BudgetError):
+    pass
+
+
 def _unique_pairs(pairs):
     result = {}
     for key, value in pairs:
@@ -57,7 +61,9 @@ class MeteredResponses:
             raise ValueError("invalid_metered_provider")
         self.budget, self.upstream, self.api_key, self.model = budget, parsed, api_key, model
         self.tokens, self.connections = {}, set()
+        self.native_sessions = set()
         self.denied_budget = False
+        self.denied_identity = False
         self.lock = threading.Lock()
         owner = self
 
@@ -122,7 +128,12 @@ class MeteredResponses:
                     return self.fail(400)
                 kind = "compact" if self.path.endswith("/compact") else "responses"
                 try:
+                    session = owner.wire_session(session, self.headers)
                     owner.budget.reserve_request(session, kind)
+                except NativeIdentityError:
+                    with owner.lock:
+                        owner.denied_identity = True
+                    return self.fail(403)
                 except BudgetError:
                     with owner.lock:
                         owner.denied_budget = True
@@ -179,9 +190,34 @@ class MeteredResponses:
         self.thread.start()
         return self
 
-    def session(self, label):
+    def session(self, label, *, native_threads=False):
         session_id = self.budget.reserve_session(label)
+        if native_threads:
+            self.native_sessions.add(session_id)
         return self._capability(session_id)
+
+    def bind_native(self, session_id, thread_id):
+        self.budget.bind_native(session_id, thread_id)
+        self.native_sessions.add(session_id)
+
+    def wire_session(self, root_session, headers):
+        bindings = self.budget.snapshot().get("native_threads", [])
+        root = next((row for row in bindings if row["session"] == root_session), None)
+        if root is None and root_session not in self.native_sessions:
+            return root_session  # Historical suites retain their original accounting contract.
+        if root is None or root["parent"] is not None:
+            raise NativeIdentityError("unbound_native_root")
+        for name in ("thread-id", "session-id", "x-codex-parent-thread-id", "x-openai-subagent"):
+            if len(headers.get_all(name, [])) > 1:
+                raise NativeIdentityError("ambiguous_native_identity")
+        thread = headers.get("thread-id")
+        parent = headers.get("x-codex-parent-thread-id")
+        subagent = headers.get("x-openai-subagent")
+        if thread == root["thread"] and parent is None and subagent is None:
+            return root_session
+        if parent != root["thread"] or subagent != "collab_spawn" or not self.budget.native_id(thread):
+            raise NativeIdentityError("unknown_native_identity")
+        return self.budget.reserve_native_child(root_session, parent, thread)
 
     def resume_session(self, session_id, label):
         if {"id": session_id, "label": label} not in self.budget.snapshot()["sessions"]:

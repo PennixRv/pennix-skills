@@ -22,6 +22,8 @@ from workflow_budget import BudgetError, WorkflowBudget
 CASES = {"P1", "P2", "P3", "P4", "P5", "P6"}
 FIXTURES = CASES | {"handoff-source"}
 COMPONENTS = {"pennix-skills", "pennix-lifecycle", "Trellis"}
+ARMS = {"B0", "B1", "B2", "B3"}
+SEQUENCES = {"T1", "T2"}
 COLLECTOR_FILES = ("workflow_fault_cases.py", "run_codex_cases.py", "app_server_cases.py",
                    "evaluation_isolation.py", "metered_responses.py", "workflow_budget.py")
 AUTH_TIMEOUT_SECONDS = 30
@@ -69,20 +71,45 @@ def asset_digest(path):
 
 def load_manifest(path, *, collector_root=None):
     value = _json(path)
-    if (not isinstance(value, dict) or set(value) != {"schema", "provider", "binary", "profiles"}
-            or type(value["schema"]) is not int or value["schema"] != 1
+    continuation = isinstance(value, dict) and value.get("schema") == 2
+    fields = {"schema", "provider", "binary", "profiles"} | ({"approval_ref"} if continuation else set())
+    if (not isinstance(value, dict) or set(value) != fields
+            or type(value["schema"]) is not int or value["schema"] not in {1, 2}
             or not isinstance(value["profiles"], dict)
-            or set(value["profiles"]) != {"before", "after"}):
+            or set(value["profiles"]) != (ARMS if continuation else {"before", "after"})):
         raise ValueError("invalid_workflow_fixture_manifest")
+    if continuation and (not isinstance(value["approval_ref"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:/@-]{1,512}", value["approval_ref"])):
+        raise ValueError("invalid_continuation_approval_reference")
     for profile in value["profiles"].values():
         if (not isinstance(profile, dict) or set(profile) != {"sources", "cases"}
                 or not isinstance(profile["sources"], dict) or not isinstance(profile["cases"], dict)
-                or set(profile["sources"]) != COMPONENTS or set(profile["cases"]) != FIXTURES
+                or set(profile["sources"]) != COMPONENTS | ({"gpt-with-taste"} if continuation else set())
+                or set(profile["cases"]) != (SEQUENCES if continuation else FIXTURES)
                 or any(not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha)
                        for sha in profile["sources"].values())):
             raise ValueError("unfrozen_workflow_sources_or_coverage")
+    if continuation:
+        if all(value["profiles"]["B0"]["sources"][key] == value["profiles"]["B1"]["sources"][key]
+               for key in ("pennix-skills", "Trellis")):
+            raise ValueError("continuation_baseline_is_not_distinct")
+        for arm in ("B2", "B3"):
+            if value["profiles"][arm]["sources"] != value["profiles"]["B1"]["sources"]:
+                raise ValueError("continuation_workflow_or_taste_source_changed_between_arms")
+        pony_refs = set()
+        for arm, profile in value["profiles"].items():
+            for case_id, fixture in profile["cases"].items():
+                proof = fixture.get("continuation") if isinstance(fixture, dict) else None
+                if (not isinstance(proof, dict) or proof.get("arm") != arm
+                        or proof.get("native_leaf") is not (case_id == "T2")
+                        or proof.get("taste_ref") != (profile["sources"]["gpt-with-taste"] if arm in {"B2", "B3"} else None)
+                        or not isinstance(proof.get("ponytail_ref"), str)):
+                    raise ValueError("continuation_arm_or_leaf_changed")
+                pony_refs.add(proof["ponytail_ref"])
+        if len(pony_refs) != 1:
+            raise ValueError("continuation_ponytail_changed_between_arms")
     binary = value["binary"]
-    if (not isinstance(binary, dict) or set(binary) != {"path", "sha256", "version"}
+    if (not isinstance(binary, dict) or set(binary) != {"path", "sha256", "version"} | ({"companions"} if continuation else set())
             or binary["version"] != "0.172.0"):
         raise ValueError("unverified_workflow_binary")
     actual = Path(shutil.which("codex")).resolve(strict=True)
@@ -90,6 +117,12 @@ def load_manifest(path, *, collector_root=None):
         binary_digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if str(actual) != binary["path"] or binary_digest != binary["sha256"]:
         raise ValueError("workflow_binary_changed")
+    if continuation:
+        companion = actual.with_name("codex-code-mode-host")
+        if (companion.is_symlink() or not companion.is_file()
+                or binary["companions"] != {"codex-code-mode-host": {"path": str(companion),
+                    "sha256": hashlib.sha256(companion.read_bytes()).hexdigest()}}):
+            raise ValueError("workflow_code_mode_host_changed")
     collector = hashlib.sha256(json.dumps(value, sort_keys=True).encode())
     for name in COLLECTOR_FILES:
         source = Path(__file__).with_name(name) if collector_root is None else Path(collector_root) / name
@@ -102,7 +135,8 @@ def load_manifest(path, *, collector_root=None):
 def profile_case(manifest, phase, case_id, *, suite="workflow-fault"):
     profile = manifest["profiles"][phase]
     value = profile["cases"][case_id]
-    if not isinstance(value, dict) or set(value) != {"home", "workspace", "frozen", "case"}:
+    fields = {"home", "workspace", "frozen", "case"} | ({"continuation"} if suite == "workflow-continuation" else set())
+    if not isinstance(value, dict) or set(value) != fields:
         raise ValueError("invalid_workflow_case_fixture")
     home = evaluation_isolation._private_directory(value["home"])
     workspace = evaluation_isolation._private_directory(value["workspace"])
@@ -186,8 +220,9 @@ def main(argv):
     parser.add_argument("--manifest", required=True, help="原生 owner 准备并冻结的六例私有输入")
     parser.add_argument("--output-dir", required=True)
     parser.add_argument("--provider-home", required=True)
-    parser.add_argument("--phase", choices=("before", "after"))
-    parser.add_argument("--case", choices=sorted(FIXTURES))
+    parser.add_argument("--phase", choices=("before", "after", *sorted(ARMS)))
+    parser.add_argument("--case", choices=sorted(FIXTURES | SEQUENCES))
+    parser.add_argument("--initialize-request-limit", type=int)
     parser.add_argument("--extend-request-limit", type=int)
     parser.add_argument("--previous-collector-root")
     parser.add_argument("--approval-ref")
@@ -196,6 +231,24 @@ def main(argv):
     args = parser.parse_args(argv)
     os.umask(0o077)
     manifest, suite_digest = load_manifest(args.manifest)
+    continuation = manifest["schema"] == 2
+    suite = "workflow-continuation" if continuation else "workflow-fault"
+    if args.initialize_request_limit is not None:
+        if (not continuation or args.initialize_request_limit != 192 or args.phase or args.case
+                or args.extend_request_limit is not None or args.previous_collector_root
+                or args.approval_ref or args.expected_sessions is not None or args.expected_requests is not None):
+            parser.error("only the approved new four-arm suite may initialize 16/192 without an attempt")
+        output = driver.private_output(args.output_dir)
+        if (output / "workflow-budget.json").exists() or (output / "workflow-budget.lock").exists():
+            raise BudgetError("continuation_budget_already_initialized_no_reset")
+        original = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        budget = WorkflowBudget(output, original)
+        budget.extend(suite_digest, 192, manifest["approval_ref"], expected_sessions=0, expected_requests=0)
+        budget = WorkflowBudget(output, suite_digest)
+        reserved = {name: budget.reserve_session(name) for name in ("installed:codex", "installed:paseo")}
+        print(json.dumps({"status": "initialized", "collector_digest": suite_digest,
+                          "request_limit": 192, "session_limit": 16, "reserved_final_entries": reserved}))
+        return
     if args.extend_request_limit is not None:
         if (args.phase is not None or args.case is not None or not args.previous_collector_root
                 or not args.approval_ref or args.expected_sessions is None or args.expected_requests is None):
@@ -213,15 +266,18 @@ def main(argv):
     if (args.phase is None or args.case is None or args.previous_collector_root is not None
             or args.approval_ref is not None or args.expected_sessions is not None or args.expected_requests is not None):
         parser.error("normal runs require phase and case, without extension arguments")
-    fixture, identity = profile_case(manifest, args.phase, args.case)
+    if args.phase not in manifest["profiles"] or args.case not in manifest["profiles"][args.phase]["cases"]:
+        raise ValueError("workflow_phase_case_not_in_this_suite")
+    fixture, identity = profile_case(manifest, args.phase, args.case, suite=suite)
     public, auth = provider_identity(args.provider_home)
     if public != manifest["provider"]:
         raise ValueError("workflow_provider_changed")
     case = fixture["case"]
     continuations = case.get("continuations", [])
     if (not isinstance(continuations, list)
-            or len(continuations) != (2 if args.case == "P5" else 1 if args.case == "P6" else 0)
-            or any(not isinstance(step, dict) or step.get("suite") != "workflow-fault"
+            or len(continuations) != (3 if args.case == "T1" else 2 if args.case == "T2"
+                                     else 2 if args.case == "P5" else 1 if args.case == "P6" else 0)
+            or any(not isinstance(step, dict) or step.get("suite") != suite
                    or not isinstance(step.get("prompt"), str) or not step["prompt"].strip() for step in continuations)):
         raise ValueError("workflow_required_native_turns_missing")
     if args.case == "P5" and [step.get("response_mode") for step in continuations] != ["empty", "cancel"]:
@@ -231,9 +287,11 @@ def main(argv):
     preflight = {"home": fixture["home"], "frozen": list(fixture["frozen"]),
                  "codex_binary": manifest["binary"]["path"], "evaluation_token": "A" * 43,
                  "metered_base_url": "http://127.0.0.1:1"}
+    if continuation:
+        preflight["continuation"] = fixture["continuation"]
     override = app_server_cases.metered_override(public["name"], preflight["metered_base_url"])
     transport = app_server_cases._workflow_transport(Path(fixture["workspace"]),
-        Path(fixture["home"]) / ".codex", preflight, override)
+        Path(fixture["home"]) / ".codex", preflight, override, suite=suite)
     config = tomllib.loads((Path(fixture["home"]) / ".codex/config.toml").read_text())
     if (transport["model"] != public["model"] or transport["provider"] != public["name"]
             or config.get("model_reasoning_effort") != public["reasoning_effort"]):
@@ -253,13 +311,15 @@ def main(argv):
         if len(state["requests"]) >= request_limit:
             raise BudgetError("workflow_request_budget_exhausted")
         with MeteredResponses(budget, public["base_url"], owner_key(auth), public["model"]) as meter:
-            session = meter.session(label)
+            session = meter.session(label, native_threads=continuation)
             isolation = {"home": fixture["home"], "frozen": list(fixture["frozen"]),
                          "codex_binary": manifest["binary"]["path"], "evaluation_token": session["token"],
                          "metered_base_url": session["base_url"]}
+            if continuation:
+                isolation["continuation"] = fixture["continuation"]
             overrides = app_server_cases.metered_override(public["name"], session["base_url"])
             app_server_cases._workflow_transport(Path(fixture["workspace"]),
-                Path(fixture["home"]) / ".codex", isolation, overrides)
+                Path(fixture["home"]) / ".codex", isolation, overrides, suite=suite)
             # Interaction callbacks only check remaining capacity; actual wire sends
             # alone consume the durable request budget in MeteredResponses.
             def capacity(_kind):
@@ -269,7 +329,9 @@ def main(argv):
             status, native_thread, observations = app_server_cases.collect(
                 case, Path(fixture["workspace"]), output / (label + ".jsonl"),
                 output / (label + ".stderr"), Path(fixture["home"]) / ".codex", overrides,
-                isolation=isolation, reserve_model_turn=capacity)
+                isolation=isolation, reserve_model_turn=capacity,
+                **({"bind_native_thread": lambda thread: meter.bind_native(session["session_id"], thread)}
+                   if continuation else {}))
             turns = [{"status": status, "interaction": observations}]
             expected = "interrupted" if args.case == "P6" else "completed"
             if status == expected:
@@ -277,8 +339,10 @@ def main(argv):
                     status, resumed, observation = app_server_cases.collect(
                         step, Path(fixture["workspace"]), output / (label + f"-{number}.jsonl"),
                         output / (label + f"-{number}.stderr"), Path(fixture["home"]) / ".codex", overrides,
-                        resume_thread=native_thread, compact=args.case == "P6",
-                        isolation=isolation, reserve_model_turn=capacity)
+                        resume_thread=native_thread, compact=args.case in {"P6", "T2"} and number == len(continuations),
+                        isolation=isolation, reserve_model_turn=capacity,
+                        **({"bind_native_thread": lambda thread: meter.bind_native(session["session_id"], thread)}
+                           if continuation else {}))
                     if resumed != native_thread:
                         status = "native_failure"
                     turns.append({"status": status, "interaction": observation})
@@ -286,6 +350,8 @@ def main(argv):
                         break
             if meter.denied_budget:
                 status = "budget_exhausted"
+            if getattr(meter, "denied_identity", False):
+                status = "protection_failure"
         after = budget.snapshot()
         verdict = {"completed": "needs_review", "functional_failure": "failed_behavior",
                    "budget_exhausted": "blocked_budget", "protection_failure": "blocked_protection"}.get(

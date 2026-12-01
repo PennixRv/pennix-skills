@@ -11,6 +11,20 @@ import evaluation_isolation
 
 
 class EvaluationIsolationTests(unittest.TestCase):
+    def test_code_mode_companion_is_bound_individually_without_opening_its_install_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home, workspace = Path(directory) / "home", Path(directory) / "workspace"
+            home.mkdir(mode=0o700)
+            workspace.mkdir(mode=0o700)
+            binary = Path(shutil.which("codex")).resolve(strict=True)
+            companion = binary.with_name("codex-code-mode-host")
+            self.assertTrue(companion.is_file())
+            argv = evaluation_isolation.command(["true"], home, workspace, codex_binary=binary)
+            self.assertIn(["--ro-bind", str(companion), str(companion)],
+                          [argv[index:index + 3] for index in range(len(argv) - 2)])
+            self.assertNotIn(["--ro-bind", str(binary.parent), str(binary.parent)],
+                             [argv[index:index + 3] for index in range(len(argv) - 2)])
+
     def test_only_the_ephemeral_evaluation_capability_reaches_the_private_client(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

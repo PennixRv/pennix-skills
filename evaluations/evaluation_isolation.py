@@ -49,6 +49,13 @@ def command(argv, home, workspace, *, frozen=(), codex_binary=None, evaluation_t
                 or info.st_uid != 0 or info.st_mode & 0o022 or not info.st_mode & 0o111):
             raise ValueError("untrusted_codex_runtime")
         result.extend(("--ro-bind", str(binary_path), str(binary_path)))
+        companion = binary_path.with_name("codex-code-mode-host")
+        if companion.exists() or companion.is_symlink():
+            info = companion.stat()
+            if (companion.is_symlink() or not stat.S_ISREG(info.st_mode)
+                    or info.st_uid != 0 or info.st_mode & 0o022 or not info.st_mode & 0o111):
+                raise ValueError("untrusted_codex_code_mode_host")
+            result.extend(("--ro-bind", str(companion), str(companion)))
     result.extend(("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
                    "--bind", str(home), str(home), "--bind", str(workspace), str(workspace)))
     for value in frozen:
