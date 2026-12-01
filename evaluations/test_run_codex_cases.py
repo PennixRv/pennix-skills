@@ -541,6 +541,37 @@ class EvaluationDriverTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unsafe_rollout_path"):
                 app_server_cases.question_tools(outside, home, "thread-1", "new")
 
+    def test_native_fork_rollout_anchors_own_identity_and_provider_not_ancestor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "sessions").mkdir()
+            path = home / "sessions/fork.jsonl"
+            events = [
+                {"type": "session_meta", "payload": {"id": "child", "forked_from_id": "parent", "model_provider": "child-provider"}},
+                {"type": "session_meta", "payload": {"id": "parent", "model_provider": "parent-provider"}},
+                {"type": "turn_context", "payload": {"turn_id": "old"}},
+                {"type": "response_item", "payload": {"type": "function_call", "name": "request_user_input_async"}},
+                {"type": "turn_context", "payload": {"turn_id": "active", "model": "native-model", "effort": "high"}},
+                {"type": "response_item", "payload": {"type": "function_call", "name": "request_user_input"}},
+            ]
+            path.write_text("\n".join(json.dumps(event) for event in events))
+            self.assertEqual(app_server_cases.question_tools(path, home, "child", "active"),
+                             {"request_user_input": 1, "request_user_input_async": 0})
+            self.assertEqual(app_server_cases.execution_identity(path, home, "child", "active"),
+                             {"model": "native-model", "model_provider": "child-provider", "effort": "high"})
+
+    def test_native_fork_rollout_rejects_unrelated_duplicate_and_cyclic_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            (home / "sessions").mkdir()
+            path = home / "sessions/fork.jsonl"
+            for ids in (("child", "unrelated"), ("child", "child"), ("child", "parent", "child")):
+                events = [{"type": "session_meta", "payload": {
+                    "id": value, "forked_from_id": "parent" if value == "child" else "child"}} for value in ids]
+                path.write_text("\n".join(json.dumps(event) for event in events))
+                with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, "rollout_identity_mismatch"):
+                    app_server_cases.question_tools(path, home, "child", "active")
+
     def test_native_client_preserves_server_errors_and_rejects_unexpected_requests(self):
         import queue
         import time

@@ -219,9 +219,11 @@ class MeteredResponses:
             raise NativeIdentityError("unknown_native_identity")
         return self.budget.reserve_native_child(root_session, parent, thread)
 
-    def resume_session(self, session_id, label):
+    def resume_session(self, session_id, label, *, native_threads=False):
         if {"id": session_id, "label": label} not in self.budget.snapshot()["sessions"]:
             raise BudgetError("unreserved_recovery_session")
+        if native_threads:
+            self.native_sessions.add(session_id)
         return self._capability(session_id, recovering=True)
 
     def _capability(self, session_id, *, recovering=False):

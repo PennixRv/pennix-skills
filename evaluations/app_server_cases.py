@@ -504,12 +504,19 @@ def question_tools(path, codex_home, thread_id, turn_id):
         raise ValueError("trace_limit")
     counts = {"request_user_input": 0, "request_user_input_async": 0}
     identity, current = False, None
+    expected_meta, seen_meta = thread_id, set()
     with path.open() as stream:
         for line in stream:
             event = json.loads(line)
             payload = event.get("payload", {})
             if event.get("type") == "session_meta":
-                identity = payload.get("id") == thread_id
+                # Native forks prepend their own identity, then declared ancestor history.
+                if (not isinstance(expected_meta, str) or not expected_meta
+                        or payload.get("id") != expected_meta or expected_meta in seen_meta):
+                    raise ValueError("rollout_identity_mismatch")
+                seen_meta.add(expected_meta)
+                identity = True
+                expected_meta = payload.get("forked_from_id")
             elif event.get("type") == "turn_context":
                 current = payload.get("turn_id")
             elif (current == turn_id and event.get("type") == "response_item"
@@ -528,7 +535,7 @@ def execution_identity(path, codex_home, thread_id, turn_id):
         for line in stream:
             event = json.loads(line)
             payload = event.get("payload", {})
-            if event.get("type") == "session_meta":
+            if event.get("type") == "session_meta" and payload.get("id") == thread_id:
                 provider = payload.get("model_provider")
             if event.get("type") == "turn_context" and payload.get("turn_id") == turn_id:
                 result = {key: payload.get(key) for key in ("model", "model_provider", "effort")}

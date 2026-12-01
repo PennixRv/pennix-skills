@@ -13,6 +13,19 @@ from workflow_budget import BudgetError, WorkflowBudget
 
 
 class MeteredResponsesTests(unittest.TestCase):
+    def test_reserved_final_entry_is_guarded_before_its_first_native_bind(self):
+        parent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        with self.meter() as meter:
+            reserved = self.budget.reserve_session("installed:codex")
+            session = meter.resume_session(reserved, "installed:codex", native_threads=True)
+            self.assertEqual(self.send(session, headers={"thread-id": parent})[0], 403)
+            self.assertEqual(self.budget.snapshot()["requests"], [])
+            self.assertEqual(self.calls, [])
+            meter.bind_native(reserved, parent)
+            self.assertEqual(self.send(session, headers={"thread-id": parent})[0], 200)
+        self.assertEqual(len(self.budget.snapshot()["sessions"]), 1)
+        self.assertEqual(len(self.budget.snapshot()["requests"]), 1)
+
     def test_native_unknown_identities_never_reach_upstream_or_create_unmetered_leaf(self):
         parent = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
         child = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
