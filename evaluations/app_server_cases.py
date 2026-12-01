@@ -117,9 +117,12 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
     project_config = workspace / ".codex/config.toml"
     if project_config.exists():
         project = tomllib.loads(frozen_bytes(project_config, 256 * 1024).decode("utf-8"))
+        project_agents = ({"enabled": False},)
+        if native_leaf:
+            # The isolated AppServer argv overrides only this native generated default.
+            project_agents += (_continuation_agents(Path(codex_home), config),)
         if (set(project) - {"agents", "project_doc_fallback_filenames"}
-                or project.get("agents") != (_continuation_agents(Path(codex_home), config)
-                                             if native_leaf else {"enabled": False})
+                or project.get("agents") not in project_agents
                 or project.get("project_doc_fallback_filenames") != ["AGENTS.md"]):
             raise ValueError("workflow_fault_project_configuration_not_sealed")
     if (Path(codex_home) / "hooks.json").exists():

@@ -200,6 +200,20 @@ class WorkflowTransportTests(unittest.TestCase):
             app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
                                                  suite="workflow-continuation")
 
+    def test_continuation_leaf_preserves_native_generated_project_default(self):
+        self.continuation("B1", native_leaf=True)
+        project = self.workspace / ".codex/config.toml"
+        project.parent.mkdir()
+        project.write_text('project_doc_fallback_filenames=["AGENTS.md"]\n[agents]\nenabled=false\n')
+        project.chmod(0o600)
+        self.isolation["frozen"].append(project)
+        app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                             suite="workflow-continuation")
+        project.write_text('project_doc_fallback_filenames=["AGENTS.md"]\n[agents]\nenabled=true\n')
+        with self.assertRaisesRegex(ValueError, "project_configuration"):
+            app_server_cases._workflow_transport(self.workspace, self.codex_home, self.isolation, (),
+                                                 suite="workflow-continuation")
+
     def test_seal_binds_the_only_provider_fixed_catalog_and_public_identity(self):
         self.assertEqual(self.validate(), {"model": "synthetic-model", "provider": "fixture",
             "catalog_sha256": hashlib.sha256(self.catalog.read_bytes()).hexdigest()})

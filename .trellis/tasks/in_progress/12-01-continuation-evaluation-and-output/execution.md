@@ -30,3 +30,4 @@ V2 code-mode 探针进一步发现旧 bubblewrap 入口只挂载 Codex 主程序
 - 当前最终源码回归为 83 项、3 跳过，无失败；日志位于私有临时目录 `/tmp/continuation-final-source.Bz7q1M/skills-evaluations.log`。集合 verify、根 tests 12 项和决策方法原有 12 项再次通过。初始化／扩额输出来自单测临时账，不是本次真实预算；尚未发真实模型请求。
 - 原生候选准备暴露真实 owner 的附加字段：`codex_config` 即使只选择 Main 也管理 `features.goals=false`。新 suite 仅允许这个明确关闭值，仍拒绝 goals=true；不手删 owner 字段伪装密封通过。84 项 evaluations、3 跳过再次全部通过，日志 `/tmp/continuation-owner-features-tests.log`。
 - 首次原生 Ponytail 公网全量 clone 超过 180 秒，保留失败输入，改在准备进程中让原生 Git 复用已核验 clean／同提交的公开 checkout；精确 URL、提交与原生 installer 不变，不手写缓存，运行沙箱不继承该重写。另一次夹具统一权限处理改变集合可执行位，正确被 source_identity 拒绝；保留该失败夹具，后续不修改 owner 已物化集合的模式或 receipt。两次均在真实预算初始化与模型请求之前。
+- T2 原生初始化保留项目生成的 agents=false；私有 AppServer 原有 argv 已在明确叶子 fixture 覆盖它。密封器原先错误要求该生成文件也改成角色表，现只允许原生 false 默认或完全相同的封闭角色表，不允许泛化的 agents=true。Codex 对项目 config/batchWrite 返回 configLayerReadonly，故未绕过 writer 或手改生成块。85 项 evaluations、3 跳过全部通过，日志 `/tmp/continuation-project-default-tests.log`；根项目 agents=false 始终不动。
