@@ -36,64 +36,64 @@
         "delivery_review_and_closeout"
       ],
       "current_phase_id": null,
-      "input_revision": "9",
+      "input_revision": "18",
       "phases": {
         "goal_exploration_and_requirements": {
           "status": "accepted",
-          "input_revision": "2",
-          "artifact_revision": "b5ef413c54f03fe28b981eb94f39da06eb6b6d3003b6a8545904d0e47b92e91c",
+          "input_revision": "11",
+          "artifact_revision": "f0c11badfb9657f3f58f9b527e7fd0faaf758df5e8aa4208ee33cb66dad35e94",
           "artifact_refs": [
             "prd.md"
           ],
-          "result_revision": "1",
+          "result_revision": "2",
           "result_ref": "prd.md",
           "outcome_kind": "accepted",
           "reason": null,
           "evidence_refs": [
-            "prd.md"
+            "cjk-supplement.md"
           ],
           "acceptance": {
-            "artifact_revision": "b5ef413c54f03fe28b981eb94f39da06eb6b6d3003b6a8545904d0e47b92e91c",
-            "result_revision": "1",
-            "input_revision": "2",
+            "artifact_revision": "f0c11badfb9657f3f58f9b527e7fd0faaf758df5e8aa4208ee33cb66dad35e94",
+            "result_revision": "2",
+            "input_revision": "11",
             "task_route_revision": "1",
             "evidence_refs": [
-              "prd.md"
+              "cjk-supplement.md"
             ]
           }
         },
         "solution_design_and_convergence": {
           "status": "accepted",
-          "input_revision": "4",
-          "artifact_revision": "c2d64e3807dd06f414d72cb60acf9f32ea44e261abb6432f432fafba6140c435",
+          "input_revision": "13",
+          "artifact_revision": "f97d4e92c6f55b49420bcd9c821d8cd036791ded6946f7050dee9c121083d99e",
           "artifact_refs": [
             "implementation-contract.md"
           ],
-          "result_revision": "1",
+          "result_revision": "2",
           "result_ref": "implementation-contract.md",
           "outcome_kind": "implementation_contract",
           "reason": null,
           "evidence_refs": [
-            "prd.md"
+            "cjk-supplement.md"
           ],
           "acceptance": {
-            "artifact_revision": "c2d64e3807dd06f414d72cb60acf9f32ea44e261abb6432f432fafba6140c435",
-            "result_revision": "1",
-            "input_revision": "4",
+            "artifact_revision": "f97d4e92c6f55b49420bcd9c821d8cd036791ded6946f7050dee9c121083d99e",
+            "result_revision": "2",
+            "input_revision": "13",
             "task_route_revision": "1",
             "evidence_refs": [
-              "prd.md"
+              "cjk-supplement.md"
             ]
           }
         },
         "task_implementation": {
           "status": "accepted",
-          "input_revision": "6",
-          "artifact_revision": "6aa1fce976d1be7beeff05558c00a60004a8b05b15c73f6edd7a1b7ceb4f2c86",
+          "input_revision": "15",
+          "artifact_revision": "c0c2a2e6503ab8981b6f0a75448e291905f980a18b005d9a7e3130accddf4597",
           "artifact_refs": [
             "execution.md"
           ],
-          "result_revision": "1",
+          "result_revision": "2",
           "result_ref": "execution.md",
           "outcome_kind": "accepted",
           "reason": null,
@@ -101,9 +101,9 @@
             "execution.md"
           ],
           "acceptance": {
-            "artifact_revision": "6aa1fce976d1be7beeff05558c00a60004a8b05b15c73f6edd7a1b7ceb4f2c86",
-            "result_revision": "1",
-            "input_revision": "6",
+            "artifact_revision": "c0c2a2e6503ab8981b6f0a75448e291905f980a18b005d9a7e3130accddf4597",
+            "result_revision": "2",
+            "input_revision": "15",
             "task_route_revision": "1",
             "evidence_refs": [
               "execution.md"
@@ -112,12 +112,12 @@
         },
         "delivery_review_and_closeout": {
           "status": "accepted",
-          "input_revision": "8",
-          "artifact_revision": "6aa1fce976d1be7beeff05558c00a60004a8b05b15c73f6edd7a1b7ceb4f2c86",
+          "input_revision": "17",
+          "artifact_revision": "c0c2a2e6503ab8981b6f0a75448e291905f980a18b005d9a7e3130accddf4597",
           "artifact_refs": [
             "execution.md"
           ],
-          "result_revision": "1",
+          "result_revision": "2",
           "result_ref": "execution.md",
           "outcome_kind": "delivery_ready",
           "reason": null,
@@ -125,9 +125,9 @@
             "execution.md"
           ],
           "acceptance": {
-            "artifact_revision": "6aa1fce976d1be7beeff05558c00a60004a8b05b15c73f6edd7a1b7ceb4f2c86",
-            "result_revision": "1",
-            "input_revision": "8",
+            "artifact_revision": "c0c2a2e6503ab8981b6f0a75448e291905f980a18b005d9a7e3130accddf4597",
+            "result_revision": "2",
+            "input_revision": "17",
             "task_route_revision": "1",
             "evidence_refs": [
               "execution.md"
@@ -138,8 +138,8 @@
       "route_dependency_admission": null,
       "implementation_authorization": {
         "contract_ref": "implementation-contract.md",
-        "contract_revision": "c2d64e3807dd06f414d72cb60acf9f32ea44e261abb6432f432fafba6140c435",
-        "approval_ref": "prd.md",
+        "contract_revision": "f97d4e92c6f55b49420bcd9c821d8cd036791ded6946f7050dee9c121083d99e",
+        "approval_ref": "cjk-supplement.md",
         "task_route_revision": "1"
       },
       "closeout_disposition": "delivery_ready",
@@ -154,7 +154,30 @@
           "artifact_revision": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
         }
       },
-      "return_record": null
-    }
+      "return_record": {
+        "from": "delivery_review_and_closeout",
+        "to": "goal_exploration_and_requirements",
+        "return_kind": "contract_change",
+        "authorization_retained": false,
+        "reason": "同一 Markdown 检查补充中文定界，并在中文写作 Skill 中给具体写法",
+        "evidence_refs": [
+          "cjk-supplement.md"
+        ],
+        "task_route_revision": "1"
+      }
+    },
+    "task_lifecycle_recoveries": [
+      {
+        "from_status": "completed",
+        "to_status": "planning",
+        "reason": "明确加入前序已复现的中文强调定界边界",
+        "evidence_refs": [
+          "cjk-supplement.md"
+        ],
+        "reopened_at": "2026-12-02T06:27:32.392459+00:00",
+        "terminal_completed_at": "2026-12-02",
+        "terminal_cancellation": null
+      }
+    ]
   }
 }
