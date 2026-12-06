@@ -11,7 +11,6 @@
 | 正式交接 | core、完整历史、prompt、追加 receipt、旧控制证据与恢复材料 | 不按旧 schema、年龄或已终态决定丢弃；全部原始字节保留 | inspect 分开报告存储、历史、当前准入和 Task 观察；逻辑 locator 原生读 plain/ZIP/旧 archive。archive 逐成员 SHA 并保留源，purge 是独立 ID+digest 批准的源退出，ZIP 留存；intent/tombstone 失败按 owner 精确恢复。旧 ownership 仅作历史，restore/reopen 不恢复 authority，不手删 runtime/handoff-* |
 | AOE | worktree、trash、容器、projection；可能含未提交工作 | 从当前 profile/原生能力核验；不沿用未证实的统一 30 天假设 | 原生 purge/restore，核对 dirty、活动保护、force 作用域和 projection forget；daemon 不可用按真实失败报告，不为盘点自动启动，缺证保留 |
 | Codex / Ponytail Plugin | history、rollout、诊断日志、shell snapshot、插件 Store | 宿主自己的保留与版本机制；用户历史保留 | Codex 原生管理入口；旧 catalog key 持续增长需先有元数据证据，插件静态资产不另建 GC |
-| CCH | 派生 snapshot、状态缓存与临时文件 | 已有 owner 限定的年龄/数量维护，当前有效配置为准 | 原生 CCH 状态/维护入口；不读取凭据或原始日志补造统计，已有维护不重复实现 |
 | CodeGraph | 项目派生索引、resolver、WAL、daemon | 已有 LRU、失效与 WAL 维护 | 项目明确授权的原生 `uninit` / 重建；可重建索引与项目源码分开，不能用全局 rm 替代 |
 | Windsurf Code Search | 一次调用的进程和输出；无共同持久结果缓存 | 已有调用时间、读取与输出预算，退出清理 | 查询入口不授予凭据/config 清理；无持久响应缓存无需添加 LRU |
 | SiYuan | 用户知识、历史、资源、派生索引 | 内核策略与用户配置为准；知识不是缓存 | 原生知识/内核接口及明确意图；禁止直接 SQL、资源目录删除或跨 NAS 清理 |
