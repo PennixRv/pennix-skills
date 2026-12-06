@@ -286,17 +286,20 @@ class PairedRecoveryTests(unittest.TestCase):
                   "file-sync:journal-pending", "file-sync:journal-completed",
                   "file-sync:journal-completed-clean", "file-sync:journal-restored",
                   "file-sync:journal-restored-clean")
-        for fault in faults:
-            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as directory:
+        scenarios = [("configure", fault) for fault in faults]
+        scenarios.extend(("unconfigure", f"before-directory-sync:{name}") for name in ("connection", "receipt"))
+        for operation, fault in scenarios:
+            with self.subTest(operation=operation, fault=fault), tempfile.TemporaryDirectory() as directory:
                 self.bind_home(directory)
                 self.baseline()
-                payload = self.payload()
+                payload = self.payload(operation, token=(
+                    "synthetic-old-secret" if operation == "unconfigure" else "synthetic-new-secret"))
                 if "journal-completed" in fault or "journal-restored" in fault:
                     self.run_owner("configure", payload)
                     action = "complete" if "journal-completed" in fault else "restore"
                     self.run_owner(action, self.envelope(payload), code=75, fault=fault)
                 else:
-                    action = "configure"
+                    action = operation
                     self.run_owner(action, payload, code=75, fault=fault)
                 reply = self.run_owner("inspect", self.envelope(payload))
                 if fault == "file-sync:journal-prepared":
@@ -306,12 +309,13 @@ class PairedRecoveryTests(unittest.TestCase):
                 elif action in {"complete", "restore"}:
                     self.run_owner(action, self.envelope(payload))
                 else:
-                    self.run_owner("configure", payload)
+                    self.run_owner(operation, payload)
                     self.run_owner("complete", self.envelope(payload))
                 self.assert_terminal("restored" if action == "restore" else "completed")
-                self.assertEqual(set(self.private_bytes()),
-                                 {"connection.json", ".pennix-lifecycle.json", ".pennix-lifecycle.lock",
-                                  ".pennix-lifecycle-operation.json"})
+                expected = {".pennix-lifecycle.lock", ".pennix-lifecycle-operation.json"}
+                if operation == "configure" or action == "restore":
+                    expected.update({"connection.json", ".pennix-lifecycle.json"})
+                self.assertEqual(set(self.private_bytes()), expected)
 
     def test_every_restore_checkpoint_and_terminal_cleanup_can_restart(self):
         faults = ("after:journal-restore-writing", "before:connection", "after:connection", "before:receipt",
