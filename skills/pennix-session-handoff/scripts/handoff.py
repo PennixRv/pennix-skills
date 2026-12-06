@@ -1752,8 +1752,7 @@ def lifecycle_admit(root: Path, handoff_path: str, attestation_path: str) -> tup
         raise ContractError("handoff asset has already been consumed by another target")
     if current_state["target"] == "reconciled" and attempt_target == target_source:
         return handoff_id, {"status": "idempotent", "state": current_state, "target": target_source}
-    source_ready = _source_ready(_prepared_mode(events), current_state) and _source_task_ready(payload, events)
-    if not source_ready:
+    if lifecycle_status(root, handoff_path)["status"] != "ready":
         return handoff_id, {"status": "pending", "state": current_state}
     if steps != CONSUMPTION_STEPS:
         return handoff_id, {"status": "incomplete", "state": current_state, "target": target_source}
@@ -2209,7 +2208,7 @@ def lifecycle_status(root: Path, handoff_path: str) -> dict[str, Any]:
         )
         source_ready = (
             source_ready
-            and ownership.get("status") in {"sealed", "ready", "claiming", "claimed", "consumed"}
+            and ownership.get("status") in {"ready", "claimed", "consumed"}
             and (
                 task["continuity"]["source_digest"] is None
                 or ownership.get("continuity_digest") == task["continuity"]["source_digest"]

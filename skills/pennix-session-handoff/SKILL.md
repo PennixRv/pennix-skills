@@ -72,7 +72,7 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
   --project-root . validate --handoff .trellis/session-handoffs/<handoff-id>/session-handoff.json
 ```
 
-`validate` 返回 `ready` 只证明 core/history 结构与绑定有效。生命周期就绪还要求观察到源边界；接纳另行核验配对 prompt，包含任务的包还要求原生 Trellis quiesce 与 seal 收据及当前归属状态。目标必须协调当前任务、Git、证据和 rollout；目标 attestation 不能绕过源门禁。本 Skill 不直接改变任务状态、不控制工作节点，也不复制凭据、缓存或运行台账。
+`validate` 返回 `ready` 只证明 core/history 结构与绑定有效。生命周期就绪还要求观察到源边界；接纳另行核验配对 prompt，包含任务的包还要求原生 Trellis quiesce、seal 收据及已完成 retire 的当前归属状态。仅有 sealed 包仍为 pending，不能代替源会话转出。目标必须协调当前任务、Git、证据和 rollout；目标 attestation 不能绕过源门禁。本 Skill 不直接改变任务状态、不控制工作节点，也不复制凭据、缓存或运行台账。
 
 新包使用 schema 12，`validate`、`prepare`、`admit` 和归属变更继续严格检查该合同。`read` 和 `inspect` 可以只读访问受支持的旧原始格式，不把它们转换为当前 schema 或恢复接管资格；未知格式保留并报告限制。继续正式交接仍须从当前事实创建新包。
 
@@ -143,14 +143,14 @@ python3 "$PENNIX_HANDOFF" --project-root . admit --handoff <core.json> --attesta
 
 ```text
 write -> validate -> render -> prepare(core_only)
-      -> 有任务：归属 quiesce -> 归属 seal
+      -> 有任务：归属 quiesce -> 归属 seal -> 归属 retire
       -> 无任务：seal --explicit-user-request
       -> 按需 finalize 本地观察 -> status=ready -> 最终渲染 prompt
 ```
 
 独立的 `seal` 仅用于无任务的已捕获边界；它要求同一规范源会话、配对 prompt，以及当前无任务、无陈旧指针、无错误或歧义的原生结果。它不创建任务，也不绕过任务归属。会话身份来自 Trellis 独立的 `session_source`，不是任务指针的 `source`。
 
-对包含任务的包，接纳前必须完成源侧归属 `quiesce` 和 `seal`。缺失本地证据保持 `pending`。`admit` 还检查准备模式的当前源状态；有效目标 attestation 不能把 `pending` 源变成已协调接纳。源就绪与目标协调是两条独立收据轴。
+对包含任务的包，接纳前必须完成源侧归属 `quiesce`、`seal` 和 `retire`。缺失本地证据或当前原生状态仍为 `sealed`／`claiming` 时保持 `pending`。`admit` 复用生命周期 status 的实时源门禁；有效目标 attestation 不能把 `pending` 源变成已协调接纳。原生归属丢失但 witness 仍在时，保留围栏，按准确错误路径从原生证据或备份恢复；不得删围栏或重置代数。源就绪与目标协调是两条独立收据轴。
 
 `admit` 的目标 attestation 始终按固定顺序累计：完整读取核心视图、完整读取配对 prompt、完成 `$trellis-start` 所需上下文、协调当前事实。已有明确上下文时不重复启动检查。未完成的前缀只报告进度，不创建目标预约，也不标记消费；只有完整四步前缀才记录 `reconciled` 这一逻辑消费标记。相同目标可在中断后重试，其他目标不能消费。源仍 pending 时返回 `pending`，保持可重试且不声明消费。`target_source` 必须精确等于当前 Trellis 直接 `session_source` 的 `session:<target-key>`；规范源、源 rollout ID 和 rollout 会话 ID 不能冒充目标身份。
 
@@ -194,6 +194,7 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 ```bash
 python3 "$PENNIX_HANDOFF" --project-root . ownership quiesce --handoff <core.json> --explicit-user-request
 python3 "$PENNIX_HANDOFF" --project-root . ownership seal --handoff <core.json> --expected-generation <n> --explicit-user-request
+python3 "$PENNIX_HANDOFF" --project-root . ownership retire --handoff <core.json> --expected-generation <seal返回的代次> --explicit-user-request
 ```
 
 `quiesce`、`seal`、`retire` 按连续代数执行：没有归属记录时从 0 开始，依次写入 1、2、3；再次交接从当前记录代数开始，每一步递增。`quiesce` 将包中可用的来源投影摘要交给 Trellis，Trellis 重新计算当前投影并建立归属屏障；之后每一步都核对该实时投影和路线快照。来源事实发生变化时停止，必要时在转出前用 `release` 恢复来源归属并重新准备包。需要时本地 `finalize` 记录额外边界证据，证据缺失保持 pending。

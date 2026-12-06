@@ -48,5 +48,28 @@ Codex 自定义 Responses API URL 属于 `workflow.config`，静态 API Key 属�
 
 维护时运行 `python3 scripts/collection.py verify`；同步工作流先用 `python3 scripts/collection.py sources` 验证并读取固定来源，按声明的 `archive` 或 `npm-pack` 模式生成目录，再验证完整集合。修改先进入真实来源仓库，物化目录不直接编辑。集合、各 Skill 与 `evaluations/` 的离线测试分别运行；离线检查不代表模型实际路由通过。
 
+## 评测失败、预算与恢复
+
+`python3 -B -m unittest discover -s evaluations -p 'test_*.py'` 运行既有离线
+driver 回归。真实模型评测须另外获准，固定来源、原生所有权与隔离校验仍是前置。
+runner 将 `native_failure` 等非完成状态写入 summary 并以非零退出；同一例默认不重复
+执行，明确使用 `--case <ID> --retry` 才追加新尝试，旧轨迹与预算保留。
+
+中断请求的 ACK 只记录 `interrupt_requested`；目标 thread/turn 真正以
+`interrupted` 终结才记录 `interrupt_observed`。未触发、请求后仍正常完成或未收到终态
+均不能作为中断续跑通过。工具、提问及完成次数只统计目标用户 turn，压缩与叶子轨迹
+仍保留在原始记录中；来源发现、宿主保护失败和压缩观察单独记录。
+
+四臂 schema 2 的 `--initialize-request-limit 192` 同时受现有运行锁与原子预算锁保护。
+首次运行预留 `installed:codex`、`installed:paseo`；初始化中断后重试只补缺槽，保留
+原会话 ID、已用请求和批准记录。已完整初始化的账拒绝重置；不足两槽时不部分预留。
+正式运行拒绝未初始化的 48 请求账或缺失正式入口槽，不能将其视为完整的 16/192 授权。
+已有消费的旧账须使用带准确计数与批准引用的原有 extension 入口，不自动增加额度。
+
+正式 handoff 的消费者回归位于 `skills/pennix-session-handoff/tests/`。
+`test_native_handoff.py` 从相邻 Trellis 源码仓只读提取固定的原生 producer 提交，在私有合成
+项目运行真实 producer CLI，核完整分页、源 retire、接纳及 claim/consume。没有该源码
+时明确跳过；同机 fixture 不证明跨物理机器迁移，也不证明真实模型已采用该 Skill。
+
 `pennix-siyuan-knowledge` 只在用户明确要求时通过思源原生 MCP 检索、整理、导入或
 保存知识；它不替代 Trellis task、正式交接或 `trellis mem` 历史。

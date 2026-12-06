@@ -17,7 +17,7 @@ import app_server_cases
 import evaluation_isolation
 from metered_responses import MeteredResponses
 import run_codex_cases as driver
-from workflow_budget import BudgetError, WorkflowBudget
+from workflow_budget import BudgetError, FINAL_ENTRIES, WorkflowBudget
 
 CASES = {"P1", "P2", "P3", "P4", "P5", "P6"}
 FIXTURES = CASES | {"handoff-source"}
@@ -239,13 +239,36 @@ def main(argv):
                 or args.approval_ref or args.expected_sessions is not None or args.expected_requests is not None):
             parser.error("only the approved new four-arm suite may initialize 16/192 without an attempt")
         output = driver.private_output(args.output_dir)
-        if (output / "workflow-budget.json").exists() or (output / "workflow-budget.lock").exists():
-            raise BudgetError("continuation_budget_already_initialized_no_reset")
         original = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
-        budget = WorkflowBudget(output, original)
-        budget.extend(suite_digest, 192, manifest["approval_ref"], expected_sessions=0, expected_requests=0)
-        budget = WorkflowBudget(output, suite_digest)
-        reserved = {name: budget.reserve_session(name) for name in ("installed:codex", "installed:paseo")}
+        lock_path = output / "workflow-run.lock"
+        if lock_path.is_symlink():
+            raise ValueError("unsafe_workflow_run_lock")
+        with lock_path.open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            budget = WorkflowBudget(output, suite_digest)
+            if budget.path.exists() or (output / "workflow-budget.lock").exists():
+                try:
+                    state = budget.snapshot()
+                except BudgetError as error:
+                    if str(error) != "invalid_budget_contract_or_collector_mismatch":
+                        raise
+                    initial = WorkflowBudget(output, original)
+                    state = initial.snapshot()
+                    if state["sessions"] or state["requests"] or state.get("extension"):
+                        raise BudgetError("continuation_budget_requires_reviewed_extension")
+                    initial.extend(suite_digest, 192, manifest["approval_ref"],
+                                   expected_sessions=0, expected_requests=0)
+                else:
+                    if (state["suite_digest"] != original or not state.get("extension")
+                            or state["extension"]["request_limit"] != 192
+                            or state["extension"]["approval_ref"] != manifest["approval_ref"]):
+                        raise BudgetError("continuation_budget_initialization_mismatch")
+                    if all(any(row["label"] == name for row in state["sessions"]) for name in FINAL_ENTRIES):
+                        raise BudgetError("continuation_budget_already_initialized_no_reset")
+            else:
+                WorkflowBudget(output, original).extend(
+                    suite_digest, 192, manifest["approval_ref"], expected_sessions=0, expected_requests=0)
+            reserved = budget.reserve_missing_sessions(FINAL_ENTRIES)
         print(json.dumps({"status": "initialized", "collector_digest": suite_digest,
                           "request_limit": 192, "session_limit": 16, "reserved_final_entries": reserved}))
         return
@@ -304,7 +327,13 @@ def main(argv):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         budget = WorkflowBudget(output, suite_digest)
         label = args.phase + ":" + args.case
+        if continuation and not budget.path.exists():
+            raise BudgetError("continuation_budget_not_initialized")
         state = budget.snapshot()
+        if continuation and (
+                budget.request_limit(state) < 192
+                or any(sum(row["label"] == name for row in state["sessions"]) != 1 for name in FINAL_ENTRIES)):
+            raise BudgetError("continuation_budget_not_initialized")
         if any(entry["label"] == label for entry in state["sessions"]):
             raise BudgetError("workflow_attempt_already_reserved_no_automatic_replay")
         request_limit = budget.request_limit(state)

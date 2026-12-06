@@ -17,6 +17,24 @@ scan_markdown = LINTER["scan_markdown"]
 
 
 class CopyLintRulesTest(unittest.TestCase):
+    def test_cli_rejects_missing_or_empty_inputs_even_with_another_valid_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            valid = root / "valid.md"
+            valid.write_text("读取当前配置。", encoding="utf-8")
+            empty = root / "empty.md"
+            empty.write_text(" \n\t", encoding="utf-8")
+            invalid = root / "invalid.md"
+            invalid.write_bytes(b"\xff")
+            for inputs in ([valid], [root / "missing.md"], [valid, root / "missing.md"],
+                           [empty], [valid, empty], [invalid]):
+                with self.subTest(inputs=inputs):
+                    result = subprocess.run([sys.executable, str(ROOT / "scripts/lint_copy_rules.py"),
+                        *map(str, inputs)], capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 0 if inputs == [valid] else 1, result.stderr)
+                    if inputs != [valid]:
+                        self.assertNotIn("PASS", result.stdout)
+
     def test_multiline_inline_code_keeps_outside_diagnostics(self):
         for code in ('`中文\n阀值`', '``中文 `\n阀值``'):
             with self.subTest(code=code):

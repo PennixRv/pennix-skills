@@ -120,10 +120,10 @@ def reserve_turn(output, digest, phase, case_id, retry=False):
     if state["schema_version"] != 1 or state["fixture_sha256"] != digest:
         raise ValueError("budget_fixture_mismatch")
     attempts = state["attempts"]
-    if len(attempts) >= 100:
-        raise ValueError("model_turn_budget_exhausted")
     if not retry and any(x["phase"] == phase and x["case_id"] == case_id for x in attempts):
         return None
+    if len(attempts) >= 100:
+        raise ValueError("model_turn_budget_exhausted")
     number = len(attempts) + 1
     attempts.append({"number": number, "phase": phase, "case_id": case_id})
     temporary = output / "budget.next.json"
@@ -443,6 +443,12 @@ def main():
             selected_workspace = case_workspace(output, workspace, case)
             number = reserve_turn(output, digest, args.phase, case["id"], args.retry)
             if number is None:
+                attempts = json.loads((output / "budget.json").read_text())["attempts"]
+                previous = next(item for item in reversed(attempts)
+                                if item["phase"] == args.phase and item["case_id"] == case["id"])
+                summary = output / f"{previous['number']:03d}-{args.phase}-{case['id']}.summary.json"
+                if not summary.is_file() or json.loads(summary.read_text()).get("native_status") != "completed":
+                    return 1
                 continue
             stem = f"{number:03d}-{args.phase}-{case['id']}"
             trace, error = output / (stem + ".jsonl"), output / (stem + ".stderr")
@@ -462,6 +468,7 @@ def main():
                 status = collect(case, selected_workspace, trace, error, args.codex_home, provider_args)
                 evidence = summarize(trace, status)
             result = {"case_id": case["id"], "phase": args.phase, "turn_number": number,
+                       "native_status": status,
                        "fixture_sha256": digest, "host": "codex-" + args.host + "-isolated",
                        "capabilities": case.get("capabilities", []), "source": identity, **evidence}
             if phase_before is not None:
@@ -471,12 +478,13 @@ def main():
             (output / (stem + ".summary.json")).write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             print(json.dumps(result, ensure_ascii=False), flush=True)
             if status != "completed":
-                break
+                return 1
+    return 0
 
 
 if __name__ == "__main__":
     try:
-        main()
+        raise SystemExit(main())
     except (ValueError, OSError, KeyError) as error:
         print(json.dumps({"status": "blocked", "category": type(error).__name__}), flush=True)
         raise SystemExit(1)

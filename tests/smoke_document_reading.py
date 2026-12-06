@@ -31,10 +31,14 @@ def run(args):
 
 
 def convert(source, kind, directory, skill="docx"):
+    if not source.is_file():
+        raise FileNotFoundError(source)
     directory.mkdir(parents=True, exist_ok=True)
+    result = directory / (source.stem + "." + kind.split(":")[0])
+    if result.exists():
+        raise RuntimeError(f"Conversion output already exists: {result}")
     run([sys.executable, ROOT / "skills" / skill / "scripts/office/soffice.py",
          "--headless", "--convert-to", kind, "--outdir", directory, source])
-    result = directory / (source.stem + "." + kind.split(":")[0])
     assert result.is_file(), f"LibreOffice returned without output: {result}"
     return result
 

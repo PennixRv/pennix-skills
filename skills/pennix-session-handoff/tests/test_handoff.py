@@ -1077,8 +1077,9 @@ class HandoffTests(unittest.TestCase):
         self.assertNotEqual(self.run_cli(root, "status", "--handoff", relative).returncode, 0)
         self.assertEqual(handoff.ownership_operation(root, "quiesce", relative, explicit=True)["ownership"]["status"], "quiescing")
         self.assertEqual(handoff.ownership_operation(root, "seal", relative, explicit=True, expected_generation=1)["ownership"]["status"], "sealed")
-        self.assertEqual(self.run_cli(root, "status", "--handoff", relative).returncode, 0)
+        self.assertNotEqual(self.run_cli(root, "status", "--handoff", relative).returncode, 0)
         self.assertEqual(handoff.ownership_operation(root, "retire", relative, explicit=True, expected_generation=2)["ownership"]["generation"], 3)
+        self.assertEqual(self.run_cli(root, "status", "--handoff", relative).returncode, 0)
 
         os.environ["TRELLIS_CONTEXT_ID"] = "target"
         self.addCleanup(os.environ.pop, "TRELLIS_CONTEXT_ID", None)

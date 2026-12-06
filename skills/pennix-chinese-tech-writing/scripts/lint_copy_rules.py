@@ -440,8 +440,7 @@ def collect_targets(args: argparse.Namespace) -> list[Path]:
     for item in raw_targets:
         path = Path(item)
         if not path.exists():
-            print(f"[WARN] 文件不存在，已跳过: {item}", file=sys.stderr)
-            continue
+            raise ValueError(f"输入不存在: {item}")
         if path.is_dir():
             for markdown in sorted(path.rglob("*.md")):
                 if any(part in SKIP_DIR_NAMES for part in markdown.parts):
@@ -457,7 +456,14 @@ def collect_targets(args: argparse.Namespace) -> list[Path]:
 
 def main() -> int:
     args = parse_args()
-    targets = collect_targets(args)
+    try:
+        targets = collect_targets(args)
+        for target in targets:
+            if not target.is_file() or not target.read_text(encoding="utf-8").strip():
+                raise ValueError(f"输入不是有效文本文件: {target}")
+    except (OSError, UnicodeError, ValueError) as error:
+        print(f"输入检查失败: {error}", file=sys.stderr)
+        return 1
     if not targets:
         print("未找到可检查的 Markdown 文件。", file=sys.stderr)
         return 1

@@ -12,6 +12,88 @@ from workflow_budget import WorkflowBudget
 
 
 class WorkflowFaultCasesTests(unittest.TestCase):
+    def test_four_arm_run_rejects_legacy_limit_or_missing_final_slot_before_auth(self):
+        from workflow_budget import BudgetError
+        for missing in ("absent", "limit", "slot"):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                home = root / "home"
+                (home / ".codex").mkdir(parents=True)
+                (home / ".codex/config.toml").write_text('model_reasoning_effort = "high"\n')
+                output = root / "run"
+                output.mkdir(mode=0o700)
+                collector = "b" * 64
+                budget = WorkflowBudget(output, collector if missing == "limit" else "a" * 64)
+                if missing == "slot":
+                    budget.extend(collector, 192, "fixture/approval.md",
+                                  expected_sessions=0, expected_requests=0)
+                    budget = WorkflowBudget(output, collector)
+                if missing != "absent":
+                    budget.reserve_session("installed:codex")
+                if missing == "limit":
+                    budget.reserve_session("installed:paseo")
+                before = budget.path.read_bytes() if budget.path.exists() else None
+                public = {"name": "fixture", "model": "fixture", "reasoning_effort": "high"}
+                case = {"suite": "workflow-continuation", "prompt": "fixture",
+                        "continuations": [{"suite": "workflow-continuation", "prompt": "next"}] * 3}
+                manifest = {"schema": 2, "provider": public, "binary": {"path": "/unused"},
+                            "profiles": {"B0": {"cases": {"T1": {}}}}}
+                fixture = {"home": str(home), "workspace": str(root), "frozen": {},
+                           "case": case, "continuation": {}}
+                with patch.object(workflow, "load_manifest", return_value=(manifest, collector)), \
+                        patch.object(workflow, "profile_case", return_value=(fixture, {})), \
+                        patch.object(workflow, "provider_identity", return_value=(public, {})), \
+                        patch.object(workflow.app_server_cases, "_workflow_transport",
+                                     return_value={"model": "fixture", "provider": "fixture"}), \
+                        patch.object(workflow, "owner_key") as auth:
+                    with self.assertRaisesRegex(BudgetError, "continuation_budget_not_initialized"):
+                        workflow.main(["--manifest", "/unused", "--output-dir", str(output),
+                            "--provider-home", "/unused", "--phase", "B0", "--case", "T1"])
+                auth.assert_not_called()
+                self.assertEqual(budget.path.read_bytes() if budget.path.exists() else None, before)
+
+    def test_continuation_initialization_repairs_only_missing_slots_after_interruption(self):
+        from workflow_budget import BudgetError
+        manifest = {"schema": 2, "approval_ref": "fixture/approval.md"}
+        original = hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
+        collector = "b" * 64
+        for partial in ("empty-base", "extended", "one-slot", "no-capacity"):
+            with self.subTest(partial=partial), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                budget = WorkflowBudget(root, original)
+                budget.snapshot()
+                if partial != "empty-base":
+                    budget.extend(collector, 192, manifest["approval_ref"],
+                                  expected_sessions=0, expected_requests=0)
+                    budget = WorkflowBudget(root, collector)
+                    used = budget.reserve_session("installed:codex" if partial == "one-slot" else "used:fixture")
+                    budget.reserve_request(used, "responses")
+                    if partial == "no-capacity":
+                        for number in range(15):
+                            budget.reserve_session("used:" + str(number))
+                before = budget.snapshot()
+                argv = ["--manifest", "/unused-manifest", "--output-dir", directory,
+                        "--provider-home", "/unused-provider", "--initialize-request-limit", "192"]
+                with patch.object(workflow, "load_manifest", return_value=(manifest, collector)), \
+                        patch.object(workflow, "owner_key") as auth, \
+                        patch.object(workflow, "provider_identity") as provider:
+                    if partial == "no-capacity":
+                        with self.assertRaisesRegex(BudgetError, "session_budget"):
+                            workflow.main(argv)
+                    else:
+                        workflow.main(argv)
+                auth.assert_not_called()
+                provider.assert_not_called()
+                after = WorkflowBudget(root, collector).snapshot()
+                self.assertEqual(after["sessions"][:len(before["sessions"])], before["sessions"])
+                self.assertEqual(after["requests"], before["requests"])
+                self.assertEqual(WorkflowBudget.request_limit(after), 192)
+                if partial == "no-capacity":
+                    self.assertEqual(after, before)
+                else:
+                    for label in ("installed:codex", "installed:paseo"):
+                        self.assertEqual(sum(row["label"] == label for row in after["sessions"]), 1)
+
     def continuation_manifest(self):
         binary = Path(shutil.which("codex")).resolve()
         profiles = {}

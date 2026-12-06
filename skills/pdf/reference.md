@@ -587,18 +587,10 @@ qpdf --replace-input corrupted.pdf
 ```
 
 ### Text Extraction Issues
-```python
-# Fallback to OCR for scanned PDFs
-import pytesseract
-from pdf2image import convert_from_path
-
-def extract_text_with_ocr(pdf_path):
-    images = convert_from_path(pdf_path)
-    text = ""
-    for i, image in enumerate(images):
-        text += pytesseract.image_to_string(image)
-    return text
-```
+Use the [bounded scanned-PDF example in SKILL.md](SKILL.md#extract-text-from-scanned-pdfs).
+It verifies the input file and both `chi_sim` and `eng`, keeps page numbers,
+limits pages and timeouts, and rejects a run with no recognized text. Empty OCR
+does not establish that a page is blank; inspect the rendered page instead.
 
 ## License Information
 

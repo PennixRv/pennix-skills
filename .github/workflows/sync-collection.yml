@@ -81,7 +81,6 @@ jobs:
           while IFS= read -r test_dir; do
             python3 -B -m unittest discover -s "$test_dir" -p 'test_*.py'
           done < <(find skills -type f -path '*/tests/test_*.py' -printf '%h\n' | sort -u)
-          (cd skills/pennix-grok-search && npm ci --omit=dev --ignore-scripts)
 
       - name: Open or update synchronization PR
         uses: peter-evans/create-pull-request@v7

@@ -9,6 +9,108 @@ import app_server_cases
 
 
 class EvaluationDriverTests(unittest.TestCase):
+    def test_runner_failure_exit_skip_and_explicit_retry_preserve_attempts(self):
+        import sys
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            case = {"id": "fixture", "prompt": "read fixture"}
+            argv = ["run_codex_cases.py", "--phase", "after", "--output-dir", directory,
+                    "--codex-home", str(root / "home"), "--collection-commit", "a" * 40,
+                    "--provider-home", str(root / "provider"), "--case", "fixture"]
+            status = "native_failure"
+            def collect(_case, _workspace, trace, error, *_args):
+                trace.write_text("")
+                error.write_text("synthetic native failure")
+                return status
+            with patch.object(sys, "argv", argv), \
+                    patch.object(runner, "evaluation_sources", return_value={}), \
+                    patch.object(runner, "provider_options", return_value=()), \
+                    patch.object(runner, "load_cases", return_value=({"cases": [case]}, "fixture")), \
+                    patch.object(runner, "collect", side_effect=collect) as run:
+                self.assertEqual(runner.main(), 1)
+                first = (root / "001-after-fixture.summary.json").read_bytes()
+                self.assertEqual(json.loads(first)["native_status"], "native_failure")
+                self.assertEqual(runner.main(), 1)
+                self.assertEqual(run.call_count, 1)
+                argv.append("--retry")
+                self.assertEqual(runner.main(), 1)
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual((root / "001-after-fixture.summary.json").read_bytes(), first)
+                self.assertTrue((root / "002-after-fixture.summary.json").is_file())
+                self.assertEqual(len(json.loads((root / "budget.json").read_text())["attempts"]), 2)
+                status = "completed"
+                self.assertEqual(runner.main(), 0)
+                argv.pop()
+                self.assertEqual(runner.main(), 0)
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual((root / "001-after-fixture.summary.json").read_bytes(), first)
+
+    def test_target_turn_metrics_exclude_leaf_old_and_compaction_turns(self):
+        events = []
+        for thread, turn in (("leaf", "leaf-turn"), ("parent", "old"),
+                             ("parent", "compact"), ("parent", "active")):
+            for item in ("commandExecution", "mcpToolCall"):
+                events.append({"method": "item/completed", "params": {
+                    "threadId": thread, "turnId": turn, "item": {"type": item}}})
+            events.append({"method": "turn/completed", "params": {
+                "threadId": thread, "turn": {"id": turn, "status": "completed"}}})
+        events.extend([
+            {"method": "item/completed", "params": {"threadId": "parent",
+                "turnId": "compact", "item": {"type": "contextCompaction"}}},
+            {"method": "item/tool/requestUserInput", "params": {
+                "threadId": "leaf", "turnId": "leaf-turn", "isBlocking": True}},
+        ])
+        result = app_server_cases.observe(events, "parent", "active")
+        self.assertEqual(result["command_items"], 1)
+        self.assertEqual(result["mcp_items"], 1)
+        self.assertEqual(result["completed_turns"], 1)
+        self.assertEqual(result["host_blocking_requests"], 0)
+        self.assertTrue(result["compaction_observed"])
+        self.assertFalse(result["turn_failed"])
+        protection = app_server_cases.observe([
+            {"method": "hook/completed", "params": {"run": {"status": "failed"}}},
+            {"method": "hook/completed", "params": {"threadId": "leaf",
+                "turnId": "leaf-turn", "run": {"status": "failed"}}},
+        ], "parent", "active")
+        self.assertEqual(protection["hook_failures"], 1)
+
+    def test_interrupt_ack_requires_the_target_interrupted_terminal(self):
+        for terminal in ("completed", "interrupted", "failed", None, "not-triggered"):
+            with self.subTest(terminal=terminal), tempfile.TemporaryDirectory() as directory:
+                app = Mock()
+                app.events = []
+                app.rpc.side_effect = [{}, {"data": []},
+                    {"thread": {"id": "parent", "path": "/unused"}},
+                    {"turn": {"id": "active"}}, {}]
+                events = [{"method": "item/started", "params": {
+                    "threadId": "parent", "turnId": "active",
+                    "item": {"type": "commandExecution"}}}]
+                if terminal == "not-triggered":
+                    events.clear()
+                if terminal:
+                    events.append({"method": "turn/completed", "params": {
+                        "threadId": "parent", "turn": {"id": "active",
+                            "status": "completed" if terminal == "not-triggered" else terminal}}})
+                def next_event(_deadline):
+                    if not events:
+                        raise TimeoutError("synthetic missing terminal")
+                    event = events.pop(0)
+                    app.events.append(event)
+                    return event
+                app.next.side_effect = next_event
+                root = Path(directory)
+                with patch.object(app_server_cases, "AppServer", return_value=app), \
+                        patch.object(app_server_cases, "_workflow_transport", return_value=None), \
+                        patch.object(app_server_cases, "question_tools", return_value={}), \
+                        patch.object(app_server_cases, "execution_identity", return_value={}):
+                    status, _, observed = app_server_cases.collect(
+                        {"suite": "workflow-fault", "prompt": "fixture", "interrupt_after_command": True},
+                        root, root / "trace", root / "errors", root, (), isolation={})
+                self.assertEqual(status, {"completed": "functional_failure",
+                    "not-triggered": "functional_failure", "interrupted": "interrupted"}.get(terminal, "native_failure"))
+                self.assertEqual(observed["interrupt_requested"], terminal != "not-triggered")
+                self.assertEqual(observed["interrupt_observed"], terminal == "interrupted")
+
     def test_extra_native_requests_reserve_budget_before_execution(self):
         observed = []
         app_server_cases.reserve_extra_turn(lambda kind: observed.append(kind) or 7, "question-answer")
@@ -237,6 +339,7 @@ class EvaluationDriverTests(unittest.TestCase):
                 runner.reserve_turn(root, "changed", "before", "S02-positive")
             for _ in range(99):
                 runner.reserve_turn(root, "fixture", "after", "C01", retry=True)
+            self.assertIsNone(runner.reserve_turn(root, "fixture", "before", "S01-positive"))
             with self.assertRaisesRegex(ValueError, "budget_exhausted"):
                 runner.reserve_turn(root, "fixture", "after", "C01", retry=True)
 

@@ -12,6 +12,7 @@ import uuid
 
 SESSION_LIMIT = 16
 REQUEST_LIMIT = 48
+FINAL_ENTRIES = ("installed:codex", "installed:paseo")
 MAX_REQUEST_LIMIT = 1024
 MAX_STATE_BYTES = 256 * 1024
 
@@ -208,6 +209,30 @@ class WorkflowBudget:
             state["sessions"].append({"id": session_id, "label": label})
             self._save(state)
             return session_id
+
+    def reserve_missing_sessions(self, labels):
+        if (len(set(labels)) != len(labels) or any(
+                not isinstance(label, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,100}", label)
+                for label in labels)):
+            raise BudgetError("invalid_session_label")
+        with self._locked():
+            state = self._read()
+            existing = {}
+            for row in state["sessions"]:
+                if row["label"] in labels:
+                    if row["label"] in existing:
+                        raise BudgetError("duplicate_reserved_session_label")
+                    existing[row["label"]] = row["id"]
+            missing = [label for label in labels if label not in existing]
+            if len(state["sessions"]) + len(missing) > SESSION_LIMIT:
+                raise BudgetError("workflow_session_budget_exhausted")
+            for label in missing:
+                session_id = uuid.uuid4().hex
+                state["sessions"].append({"id": session_id, "label": label})
+                existing[label] = session_id
+            if missing:
+                self._save(state)
+            return existing
 
     @staticmethod
     def native_id(value):

@@ -436,17 +436,30 @@ def reserve_extra_turn(reserve, kind):
         raise ValueError("native_interaction_requires_budget")
 
 
-def observe(events):
+def observe(events, thread_id=None, turn_id=None):
     result = {"host_blocking_requests": 0, "host_nonblocking_requests": 0, "question_answers": 0,
               "question_tool_calls": None,
               "command_items": 0, "mcp_items": 0, "completed_turns": 0,
               "compaction_observed": False, "turn_failed": False,
               "skill_declarations": [], "skill_path_observations": [], "execution_identity": None,
-              "metered_transport": None, "interrupt_observed": False,
+              "metered_transport": None, "interrupt_requested": False, "interrupt_observed": False,
               "synthetic_response_modes": [], "unconsumed_answers": False, "collaboration_mode": None,
               "trusted_project_hooks": None, "hook_failures": 0, "turn_protection_failed": False}
     for number, event in enumerate(events, 1):
         method, params = event.get("method"), event.get("params", {})
+        if thread_id is not None and method == "hook/completed":
+            # Session-start protection can fail before a user turn exists.
+            if params.get("threadId") not in (None, thread_id) or params.get("turnId") not in (None, turn_id):
+                continue
+        elif thread_id is not None and not (method or "").startswith("evaluation/"):
+            if params.get("threadId") != thread_id:
+                continue
+            if (method == "thread/compacted" or method == "item/completed"
+                    and params.get("item", {}).get("type") == "contextCompaction"):
+                result["compaction_observed"] = True
+            event_turn = params.get("turnId", params.get("turn", {}).get("id"))
+            if event_turn != turn_id:
+                continue
         if method == "item/tool/requestUserInput":
             # Default-mode request_user_input also has isBlocking=false in Codex.
             field = "host_blocking_requests" if params.get("isBlocking") is True else "host_nonblocking_requests"
@@ -460,6 +473,8 @@ def observe(events):
         elif method in {"evaluation/questionAnswered", "evaluation/questionResponded"}:
             result["question_answers"] += method == "evaluation/questionAnswered"
             result["synthetic_response_modes"].append(params.get("response_mode", "answer"))
+        elif method == "evaluation/interruptRequested":
+            result["interrupt_requested"] = True
         elif method == "evaluation/interrupted":
             result["interrupt_observed"] = True
         elif method == "evaluation/unconsumedAnswers":
@@ -549,6 +564,7 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
             validate_skill_listing=None, bind_native_thread=None):
     app = None
     thread_id = None
+    turn_id = None
     try:
         with trace_path.open("x", encoding="utf-8") as trace, error_path.open("x") as error:
             metered = case.get("suite") in {"workflow-fault", "developer-skills", "workflow-continuation"}
@@ -653,6 +669,7 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                 trace.write(json.dumps(marker) + "\n")
                 app.events.append(marker)
             turn = app.rpc("turn/start", turn_params)
+            turn_id = turn["turn"]["id"]
             deadline = time.monotonic() + driver.TIMEOUT_SECONDS
             cursor = offset
             answer = case.get("answer")
@@ -686,7 +703,7 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                       and message.get("params", {}).get("item", {}).get("type") == "commandExecution"):
                     app.rpc("turn/interrupt", {"threadId": thread_id, "turnId": turn["turn"]["id"]})
                     interrupted = True
-                    marker = {"method": "evaluation/interrupted", "params": {}}
+                    marker = {"method": "evaluation/interruptRequested", "params": {}}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.insert(cursor, marker)
                 elif (method == "turn/completed"
@@ -700,9 +717,15 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                     if sequence is not None and not missing_answers:
                         sequence.require_complete()
                     native_status = message.get("params", {}).get("turn", {}).get("status")
+                    if interrupted and native_status == "interrupted":
+                        marker = {"method": "evaluation/interrupted", "params": {
+                            "threadId": thread_id, "turnId": turn_id}}
+                        trace.write(json.dumps(marker) + "\n")
+                        app.events.append(marker)
                     status = ("interrupted" if interrupted and native_status == "interrupted"
                               else "completed" if native_status == "completed" else "native_failure")
-                    if native_status == "completed" and (missing_answers or case.get("interrupt_after_command") is True and not interrupted):
+                    if native_status == "completed" and (
+                            missing_answers or case.get("interrupt_after_command") is True):
                         status = "functional_failure"
                     counts = question_tools(started["thread"]["path"], codex_home, thread_id, turn["turn"]["id"])
                     marker = {"method": "evaluation/questionTools", "params": counts}
@@ -712,14 +735,14 @@ def collect(case, workspace, trace_path, error_path, codex_home, provider_args,
                         started["thread"]["path"], codex_home, thread_id, turn["turn"]["id"])}
                     trace.write(json.dumps(marker) + "\n")
                     app.events.append(marker)
-                    observations = observe(app.events)
+                    observations = observe(app.events, thread_id, turn_id)
                     if observations["hook_failures"] or observations["turn_protection_failed"]:
                         status = "protection_failure"
                     return status, thread_id, observations
     except (TimeoutError, ValueError, OSError, EOFError, BudgetError) as error:
         with error_path.open("a") as stream:
             stream.write(type(error).__name__ + ": " + str(error) + "\n")
-        return ("budget_exhausted" if isinstance(error, BudgetError) else "native_failure"), thread_id, observe(app.events if app else [])
+        return ("budget_exhausted" if isinstance(error, BudgetError) else "native_failure"), thread_id, observe(app.events if app else [], thread_id, turn_id)
     finally:
         if app:
             app.close()

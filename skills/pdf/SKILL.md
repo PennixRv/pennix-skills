@@ -243,8 +243,12 @@ pdftk input.pdf rotate 1east output rotated.pdf
 # Requires the managed pytesseract/pdf2image runtime; do not install here.
 import pytesseract
 from pdf2image import convert_from_path
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
+source = Path('/absolute/scanned.pdf')
+if not source.is_file():
+    raise FileNotFoundError(source)
 required = {"chi_sim", "eng"}
 available = set(pytesseract.get_languages(config=""))
 if not required <= available:
@@ -253,15 +257,19 @@ if not required <= available:
 # Explicitly select the pages needed for this request; expand only when needed.
 first_page, last_page = 1, 3
 with TemporaryDirectory(prefix="pdf-ocr-") as work:
-    images = convert_from_path('/absolute/scanned.pdf', first_page=first_page,
+    images = convert_from_path(source, first_page=first_page,
                               last_page=last_page, output_folder=work, timeout=120)
-    text = ""
+    pages = []
+    recognized = False
     for page_number, image in enumerate(images, first_page):
-        text += f"Page {page_number}:\n"
-        text += pytesseract.image_to_string(image, lang="chi_sim+eng", timeout=60)
-        text += "\n\n"
+        page_text = pytesseract.image_to_string(image, lang="chi_sim+eng", timeout=60)
+        recognized |= bool(page_text.strip())
+        pages.append(f"Page {page_number}:\n{page_text}" if page_text.strip()
+                     else f"Page {page_number}: [未识别到文本，需查看页面]")
+    if not recognized:
+        raise RuntimeError("所选页面未识别到文本；查看实际页面，不将本次 OCR 记为完成")
 
-print(text)
+print("\n\n".join(pages))
 ```
 
 ### Add Watermark

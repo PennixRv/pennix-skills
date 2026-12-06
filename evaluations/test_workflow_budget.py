@@ -28,6 +28,26 @@ def reserve_child(arguments):
 
 
 class WorkflowBudgetTests(unittest.TestCase):
+    def test_missing_named_slots_are_atomic_and_keep_all_used_reservations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            budget = WorkflowBudget(directory, DIGEST)
+            session = budget.reserve_session("installed:codex")
+            budget.reserve_request(session, "responses")
+            before = budget.snapshot()
+            filled = budget.reserve_missing_sessions(("installed:codex", "installed:paseo"))
+            state = budget.snapshot()
+            self.assertEqual(filled["installed:codex"], session)
+            self.assertEqual(state["requests"], before["requests"])
+            self.assertEqual(state["sessions"][:1], before["sessions"])
+            self.assertEqual(budget.reserve_missing_sessions(tuple(filled)), filled)
+            self.assertEqual(budget.snapshot(), state)
+            for number in range(14):
+                budget.reserve_session("used:" + str(number))
+            full = budget.path.read_bytes()
+            with self.assertRaisesRegex(BudgetError, "session_budget"):
+                budget.reserve_missing_sessions(("new:first", "new:second"))
+            self.assertEqual(budget.path.read_bytes(), full)
+
     def test_native_binding_is_durable_exact_and_child_first_request_is_reserved_once(self):
         with tempfile.TemporaryDirectory() as directory:
             budget = WorkflowBudget(directory, DIGEST)
