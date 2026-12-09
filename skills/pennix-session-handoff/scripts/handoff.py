@@ -1313,6 +1313,17 @@ def _source_ready(mode: str, state: dict[str, str]) -> bool:
 def _source_task_ready(payload: Dict[str, Any], events: list[Dict[str, Any]]) -> bool:
     if payload["work_context"]["task"] is None:
         return True
+    captured = payload["work_context"]["task"]["continuity"]["source_digest"]
+    for event in events:
+        if event["event_type"] == "ownership_reconciled":
+            refs = event["evidence_refs"]
+            if (
+                captured is not None
+                and "continuity_digest=" + captured in refs
+                and "package_id=" + payload["handoff_id"] in refs
+                and any("ownership_status=" + status in refs for status in ("sealed", "ready"))
+            ):
+                return True
     receipts = {
         event["event_type"]: event["evidence_refs"]
         for event in events
@@ -1526,6 +1537,74 @@ def _ownership_gate(root: Path, mode: str, state: dict[str, str], observation: O
         raise ContractError("handoff source boundary is not sealed")
 
 
+def ownership_reconcile(root: Path, handoff_path: str, *, explicit: bool, expected_generation: int) -> dict[str, Any]:
+    if not explicit:
+        raise ContractError("ownership reconciliation requires --explicit-user-request")
+    _integer(expected_generation, "expected ownership generation")
+    handoff_id, core, payload = _core(root, handoff_path, mutable=True)
+    task_id, task_path = _ownership_task(payload)
+    package_digest = _ownership_core_digest(core).removeprefix("sha256:")
+    captured = payload["work_context"]["task"]["continuity"]["source_digest"]
+    receipt_path = _lifecycle_path(root, handoff_id)
+    _regular_file(receipt_path, "prepared lifecycle receipt")
+    events = _read_events(receipt_path, handoff_id)
+    if not events:
+        raise ContractError("handoff lifecycle is not prepared")
+    _prepared_mode(events)
+    state = _state(events)
+    if state["target"] != "not_admitted" or state["retention"] != "none":
+        raise ContractError("only an unconsumed source handoff can be reconciled")
+    intent_path = core.parent / storage.OWNERSHIP_INTENT
+    if _read_ownership_intent(intent_path, handoff_id) is not None:
+        raise ContractError("pending ownership operation must be recovered before reconciliation")
+    core_fingerprint = storage.fingerprint(core, content=False)
+    receipt_fingerprint = storage.fingerprint(receipt_path, content=False)
+    native = _ownership_call(
+        root, "status", task_id, task_path, handoff_id, package_digest, None,
+        explicit=False, include_current=True,
+    )
+    if (
+        native.get("package_id") != handoff_id or native.get("package_digest") != package_digest
+        or native.get("generation") != expected_generation
+        or native.get("status") not in {"sealed", "ready"}
+        or native.get("target_session_id") is not None
+    ):
+        raise ContractError("native ownership is not this package's expected sealed or ready generation")
+    source_session = safe_id(native.get("source_session_id"), "native source session")
+    if (
+        captured is None or native.get("continuity_digest") != captured
+        or native.get("current_continuity_digest") != captured
+    ):
+        raise ContractError("native current continuity no longer matches the immutable package")
+    checked = _ownership_call(
+        root, "status", task_id, task_path, handoff_id, package_digest, None,
+        explicit=False, include_current=True,
+    )
+    if checked != native:
+        raise ContractError("native ownership changed before reconciliation")
+    with storage.lock(root):
+        if (
+            storage.zip_path(root, handoff_id).exists()
+            or storage.fingerprint(core, content=False) != core_fingerprint
+            or storage.fingerprint(receipt_path, content=False) != receipt_fingerprint
+            or _read_ownership_intent(intent_path, handoff_id) is not None
+        ):
+            raise ContractError("handoff source changed before reconciliation")
+        # Record what native status proves now, not a fabricated historical quiesce.
+        receipt = _append_event_locked(
+            root, handoff_id, "ownership_reconciled",
+            {**state, "source": "boundary_sealed"},
+            [
+                "ownership_status=" + native["status"],
+                "ownership_generation=" + str(expected_generation),
+                "package_id=" + handoff_id, "package_digest=" + package_digest,
+                "continuity_digest=" + captured, "source_session=" + source_session,
+                "native_status_digest=" + storage.digest(native),
+            ],
+        )
+    return {"handoff_id": handoff_id, "ownership": native, "lifecycle": receipt}
+
+
 def ownership_operation(root: Path, operation: str, handoff_path: str, *, explicit: bool, archive_observation: Optional[str] = None, expected_generation: Optional[int] = None, expected_continuity_digest: Optional[str] = None, include_current: bool = False) -> dict[str, Any]:
     handoff_id, core, payload = _core(root, handoff_path, mutable=operation != "status")
     task_id, task_path = _ownership_task(payload)
@@ -1568,7 +1647,7 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             and previous.get(identity_field) == _direct_session_id(root)
         )
     if previous is None:
-        previous = _ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False)
+        previous = _ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=operation != "quiesce")
     receipt_path = _lifecycle_path(root, handoff_id)
     _regular_file(receipt_path, "prepared lifecycle receipt")
     receipt_fingerprint = storage.fingerprint(receipt_path, content=False)
@@ -1632,7 +1711,7 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             )
     except ContractError:
         try:
-            unchanged = storage.digest(_ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False)) == intent["native_before_digest"]
+            unchanged = storage.digest(_ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=operation != "quiesce")) == intent["native_before_digest"]
             with storage.lock(root):
                 if unchanged and _read_ownership_intent(intent_path, handoff_id) == intent and storage.fingerprint(receipt_path, content=False) == intent["receipt_fingerprint"]:
                     intent_path.unlink()
@@ -2268,7 +2347,7 @@ def main() -> int:
     inspect.add_argument("--handoff", required=True)
     ownership = sub.add_parser("ownership")
     ownership_sub = ownership.add_subparsers(dest="ownership_command", required=True)
-    for name in ("quiesce", "seal", "retire", "claim", "consume", "release", "status"):
+    for name in ("quiesce", "seal", "retire", "claim", "consume", "release", "reconcile", "status"):
         command = ownership_sub.add_parser(name)
         command.add_argument("--handoff", required=True)
         if name == "status":
@@ -2332,7 +2411,10 @@ def main() -> int:
             emit("status", status, **result)
             return 0 if status in {"ready", "absent"} else 2
         if args.command == "ownership":
-            result = ownership_operation(
+            result = ownership_reconcile(
+                root, args.handoff, explicit=args.explicit_user_request,
+                expected_generation=args.expected_generation,
+            ) if args.ownership_command == "reconcile" else ownership_operation(
                 root, args.ownership_command, args.handoff,
                 explicit=getattr(args, "explicit_user_request", False),
                 archive_observation=getattr(args, "archive_observation", None),

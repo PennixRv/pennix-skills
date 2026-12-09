@@ -142,6 +142,69 @@ class NativeHandoffTests(unittest.TestCase):
         self.assertEqual(json.loads(native("current", "--json").stdout)["current_task"]["id"], "fixture-task")
         self.assertEqual((root / package).read_bytes(), core_before)
 
+        # A consumed target must be able to create a different package at generation 5.
+        package = handoff("write", "--request", str(helper.make_request(root)),
+                          "--explicit-user-request")["handoff_path"]
+        handoff("prepare", "--handoff", package, "--mode", "core_only")
+        ownership("quiesce", 4, ok=False)
+        self.assertEqual(ownership("quiesce", 5)["ownership"]["generation"], 6)
+        self.assertEqual(ownership("seal", 6)["ownership"]["generation"], 7)
+        self.assertEqual(ownership("retire", 7)["ownership"]["generation"], 8)
+        prompt = subprocess.run([sys.executable, str(SKILL / "scripts/render_handoff_prompt.py"),
+            "--project-root", str(root), "--handoff", package], env=environment,
+            cwd=root, text=True, capture_output=True)
+        self.assertEqual(prompt.returncode, 0, prompt.stdout + prompt.stderr)
+        environment["TRELLIS_CONTEXT_ID"] = "s01-next-target"
+        current = json.loads(native("current", "--json").stdout)
+        value = json.loads(attestation.read_text())
+        value["target_source"] = current["session_source"]
+        attestation.write_text(json.dumps(value))
+        admission = ["admit", "--handoff", package, "--attestation", str(attestation.relative_to(root))]
+        handoff(*admission)
+        self.assertEqual(ownership("claim", 8)["ownership"]["generation"], 9)
+        self.assertEqual(ownership("consume", 9)["ownership"]["generation"], 10)
+
+        # Reproduce both WSLs: native progressed, but the adapter has no quiesce receipt.
+        package = handoff("write", "--request", str(helper.make_request(root)),
+                          "--explicit-user-request")["handoff_path"]
+        handoff("prepare", "--handoff", package, "--mode", "core_only")
+        immutable = (root / package).read_bytes()
+        core = json.loads(immutable)
+        package_id = core["handoff_id"]
+        package_digest = fixtures.handoff._ownership_core_digest(root / package).removeprefix("sha256:")
+        binding = ["--task-id", "fixture-task", "--task-path", str(task.relative_to(root)),
+                   "--package-id", package_id, "--package-digest", package_digest]
+        for operation, generation in (("quiesce", 10), ("seal", 11)):
+            result = native("transfer", operation, *binding, "--expected-generation",
+                            str(generation), "--explicit-user-request")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(handoff("status", "--handoff", package, ok=False)["status"], "pending")
+        receipt = root / ".trellis/session-handoffs" / package_id / "lifecycle.jsonl"
+        before_receipt = receipt.read_bytes()
+        ownership("reconcile", 11, ok=False)
+        self.assertEqual(receipt.read_bytes(), before_receipt)
+        requirements = task / "prd.md"
+        before_requirements = requirements.read_bytes()
+        requirements.write_text("# Changed source\n")
+        ownership("reconcile", 12, ok=False)
+        self.assertEqual(receipt.read_bytes(), before_receipt)
+        requirements.write_bytes(before_requirements)
+        reconciled = ownership("reconcile", 12)
+        self.assertEqual(reconciled["ownership"]["status"], "sealed")
+        self.assertEqual(reconciled["ownership"]["generation"], 12)
+        after_receipt = receipt.read_bytes()
+        self.assertEqual(ownership("reconcile", 12)["lifecycle"]["status"], "idempotent")
+        self.assertEqual(receipt.read_bytes(), after_receipt)
+        self.assertEqual(handoff("status", "--handoff", package, ok=False)["status"], "pending")
+        self.assertEqual(ownership("retire", 12)["ownership"]["generation"], 13)
+        self.assertEqual(ownership("reconcile", 13)["ownership"]["status"], "ready")
+        self.assertEqual(handoff("status", "--handoff", package)["status"], "ready")
+        events = [json.loads(line) for line in receipt.read_text().splitlines()]
+        self.assertNotIn("ownership_quiesce", [event["event_type"] for event in events])
+        self.assertIn("ownership_reconciled", [event["event_type"] for event in events])
+        self.assertEqual((root / package).read_bytes(), immutable)
+        self.assertIsNone(json.loads(native("current", "--json").stdout)["current_task"])
+
 
 if __name__ == "__main__":
     unittest.main()

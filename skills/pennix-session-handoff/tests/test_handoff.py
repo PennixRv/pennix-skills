@@ -985,7 +985,22 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(result["ownership"], native)
         self.assertEqual(transfer.call_args.args[6], 5)
         self.assertTrue(transfer.call_args.kwargs["explicit"])
+        self.assertFalse(transfer.call_args_list[0].kwargs["bind_package"])
         self.assertEqual((root / relative).read_bytes(), core_before)
+
+    def test_reconcile_requires_authorization_and_refuses_pending_intent(self) -> None:
+        root = self.make_git_root(with_task=True)
+        self.addCleanup(shutil.rmtree, root)
+        written = self.run_cli(root, "write", "--request", str(self.make_request(root)), "--explicit-user-request")
+        relative = self.handoff_path_from(written.stdout)
+        self.assertEqual(self.run_cli(root, "prepare", "--handoff", relative, "--mode", "core_only").returncode, 0)
+        with self.assertRaisesRegex(handoff.ContractError, "explicit-user-request"):
+            handoff.ownership_reconcile(root, relative, explicit=False, expected_generation=2)
+        with mock.patch.object(handoff, "_read_ownership_intent", return_value={"operation": "quiesce"}), \
+                mock.patch.object(handoff, "_ownership_call") as transfer:
+            with self.assertRaisesRegex(handoff.ContractError, "pending ownership"):
+                handoff.ownership_reconcile(root, relative, explicit=True, expected_generation=2)
+            transfer.assert_not_called()
 
     def test_quiesce_cli_accepts_current_generation_for_another_handoff(self) -> None:
         for generation in (None, 5):
@@ -1039,7 +1054,7 @@ class HandoffTests(unittest.TestCase):
             "            status = open('.trellis/.runtime/ownership-status').read()\n"
             "        except FileNotFoundError:\n"
             "            status = 'ready'\n"
-            "        print(json.dumps({'status': status, 'generation': 5 if status == 'consumed' else 3, 'package_digest': args[args.index('--package-digest') + 1], 'continuity_digest': '" + "c" * 64 + "'}))\n"
+            "        print(json.dumps({'status': status, 'generation': 5 if status == 'consumed' else 3, 'package_digest': args[args.index('--package-digest') + 1] if '--package-digest' in args else None, 'continuity_digest': '" + "c" * 64 + "'}))\n"
             "        raise SystemExit(0)\n"
             "    generations = {'quiesce': 1, 'seal': 2, 'retire': 3, 'claim': 4, 'consume': 5, 'release': 1}\n"
             "    statuses = {'quiesce': 'quiescing', 'seal': 'sealed', 'retire': 'ready', 'claim': 'claimed', 'consume': 'consumed', 'release': 'released'}\n"

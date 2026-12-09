@@ -59,6 +59,10 @@ The existing path is retained for active references; it does not require a backe
 - 再次交接的回归须经过真实 CLI 解析器，将当前代数传入
   `ownership quiesce --expected-generation`，同时验证首次交接省略该参数时仍从 0 开始。直接调用
   `ownership_operation` 不能代替该入口测试。
+- 再次交接须以 pinned native producer 覆盖旧包 consumed 到新包 quiesce 的完整链路；
+  前置 status 不绑定新包，实际写入仍校验精确包和原生代数。缺适配器收据的 sealed/ready
+  恢复只记录独立的原生观察，不伪造历史 quiesce，不重放 native 写入；测试须核对
+  当前连续性漂移、错误代数、未结 intent、同观察幂等、原包字节和代数保全。
 - 写入、校验和收据扫描不保留随历史规模增长的数组。SQLite 索引仅存于本次操作的
   私有临时目录，缓存有界且临时数据写入文件。内存占用随最大单条记录、core、
   请求页和固定缓冲区增长；耗时和临时磁盘用量可以随规模增长。使用 192 MiB

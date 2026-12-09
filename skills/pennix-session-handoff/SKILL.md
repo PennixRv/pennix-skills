@@ -199,6 +199,16 @@ python3 "$PENNIX_HANDOFF" --project-root . ownership retire --handoff <core.json
 
 `quiesce`、`seal`、`retire` 按连续代数执行：没有归属记录时从 0 开始，依次写入 1、2、3；再次交接从当前记录代数开始，每一步递增。`quiesce` 将包中可用的来源投影摘要交给 Trellis，Trellis 重新计算当前投影并建立归属屏障；之后每一步都核对该实时投影和路线快照。来源事实发生变化时停止，必要时在转出前用 `release` 恢复来源归属并重新准备包。需要时本地 `finalize` 记录额外边界证据，证据缺失保持 pending。
 
+再次交接时，quiesce 前读取的是当前任务的未绑定归属，不能用新包身份查询仍绑定旧包的 consumed 记录。将当前代数传给 `ownership quiesce --expected-generation <n>`；实际原生写入仍绑定新包，校验当前 consumed target、包摘要和连续性，不放宽 stale-package 检查。
+
+若原生 quiesce/seal 或 retire 已完成，但适配器收据缺失，不要重放已提交步骤。先以精确包查询 `ownership status --include-current`，再记录经原生事实核验的恢复观察：
+
+```bash
+python3 "$PENNIX_HANDOFF" --project-root . ownership reconcile --handoff <core.json> --expected-generation <当前代数> --explicit-user-request
+```
+
+`reconcile` 只接受同包、同代数、当前连续性未变且尚未被目标接纳的 native sealed/ready 状态；存在未结 intent、归属漂移或未知身份时拒绝。它追加独立的 `ownership_reconciled` 观察，不伪造历史 quiesce，不改变任务归属或代数；重复相同观察幂等。native 尚 sealed 时仍需原源会话按当前代数执行 retire，生命周期才能 ready；已经 ready 时不再 retire。之后重新核验 status 并渲染配对 prompt，保留 core/history 和旧收据。恢复观察不授予新目标接管或业务实施权。
+
 来源尚未完成 `retire` 时，可以在来源会话用当前代数释放转移并恢复原任务指针：
 
 ```bash
