@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "package": "@pennixrv/windsurf-code-search@0.1.18",
+  "package": "@pennixrv/windsurf-code-search@0.1.19",
   "source_repository": "https://github.com/PennixRv/windsurf-code-search",
   "upstream": {
     "repository": "https://github.com/oulkurt/fast-context-skill",
@@ -29,7 +29,7 @@
   "classification": "public-runtime-projection",
   "runtime_file_sha256": {
     "SKILL.md": "050c6453f6ec5eb37791bd555891edb19cf0d3f4ccf037ff273d916299049979",
-    "README.md": "c33613623e0eca2c3ac58dc581933286d4ebfe827a8774fc75354c20beea20d9",
+    "README.md": "b30a0b218a0c7bee1f966549d8aea4f4eff99ccc63e4920d0659d44337110efc",
     "NOTICE.md": "cc25264b880d726f158bfa046bfdbe6871adb2ad86ebad3ecacad1f68410d61f",
     "LICENSE": "bb9a2ce78d8b8ca19db1bb4ddc68b02aa1959487d28fc472d8414ede53cc3df1",
     "references/script-contract.md": "ad1a76271c6fd55cc02e29a0626ba749b0811c724cf8f6a22e9228a7c5d9959c",
@@ -40,9 +40,9 @@
     "scripts/lib/credentials.mjs": "32c97b2d40936a0fc6cca5d003d188e7969a9f3e6738e9cde5d3b17fd97d00e5",
     "scripts/lib/core.mjs": "84d5aed3888b80c3ef9351b6e9d0d3ad7d1688440dc5831f4f79c9ff72e6f0f3",
     "scripts/lib/devin-credential-helper.mjs": "803ef84423c90b78f6c6a7ad410a2a8f2d5fd417ec2fac1d3654b770d99d3301",
-    "scripts/lib/executor.mjs": "87ff4c758764c601a53e0398cc0ff79af46edad7a27bea96f474e1d032a2f5cb",
+    "scripts/lib/executor.mjs": "c938a99101e105245cca52a6d1f43ec603695539d5696d43f34862ef38968bd4",
     "scripts/lib/lifecycle.mjs": "191ac6908d8122be10b5091330be148ce02441cb4ac2e6417fc72a92e26ab2d9",
-    "scripts/lib/path-guard.mjs": "cf8b5631ede6e6368fe80ae28fb6c42dc6353642ddf1a92b326dabc515cf3393",
+    "scripts/lib/path-guard.mjs": "2c58b408ce6af344dc72be1512ab538e9a9e30bb5575f56fae0455a80306fdab",
     "scripts/lib/protobuf.mjs": "be21011475d2623b993a6baced0d829ca0c36f0d871fe2c3fb5b439079c8b88a",
     "scripts/lib/public-error.mjs": "c2a412470632aa50b7db1a946681a471da166c18529a3de569327e77c50cf2b3"
   },

@@ -1,13 +1,14 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, posix } from "node:path";
-import { RESOURCE_LIMITS, ResourceBudget } from "./path-guard.mjs";
+import { RESOURCE_LIMITS, ResourceBudget, sourceWindow } from "./path-guard.mjs";
 import { FastContextError } from "./public-error.mjs";
 
 const MAX_COMMANDS = 4;
 const MAX_RG_PATTERN_LENGTH = 240;
 const MAX_RG_OUTPUT_BYTES = RESOURCE_LIMITS.MAX_OUTPUT_BYTES;
 const MAX_RG_FILES_PER_BATCH = 128;
+const MAX_RG_MATCHES_PER_FILE = 50;
 const MAX_IMPORT_RECOVERY_FILES = 4;
 const MAX_IMPORT_SPECIFIERS = 12;
 const PROCESS_KILL_GRACE_MS = 100;
@@ -195,7 +196,11 @@ function parseRgOutput(output, files, budget) {
   const byAbsolutePath = new Map(files.map((file) => [file.absolutePath, file]));
   const rows = [];
   const matches = [];
+  const fileMatches = new Map();
   let truncated = false;
+  let exhausted = false;
+  let continuation = null;
+  let reason = null;
   for (const line of String(output || "").split("\n")) {
     if (!line) continue;
     let event;
@@ -213,14 +218,34 @@ function parseRgOutput(output, files, budget) {
     }
     const file = byAbsolutePath.get(path);
     if (!file) continue;
+    const count = (fileMatches.get(path) || 0) + 1;
+    fileMatches.set(path, count);
+    if (count > MAX_RG_MATCHES_PER_FILE) {
+      budget.markTruncated("file_match_limit");
+      truncated = true;
+      reason ||= "file_match_limit";
+      continuation ||= { next_path: `/codebase/${file.relativePath}`, next_line: lineNumber };
+      continue;
+    }
     if (!budget.tryConsume("matches", 1, "match_limit")) {
       truncated = true;
+      exhausted = true;
+      reason ||= "match_limit";
+      continuation ||= { next_path: `/codebase/${file.relativePath}`, next_line: lineNumber };
       break;
     }
-    rows.push(`/codebase/${file.relativePath}:${lineNumber}:${lineText.replace(/[\r\n]+$/, "").slice(0, 240)}`);
+    const submatch = event.data?.submatches?.[0];
+    if (
+      !Number.isSafeInteger(submatch?.start) || !Number.isSafeInteger(submatch?.end)
+      || submatch.start < 0 || submatch.end < submatch.start
+      || submatch.end > Buffer.byteLength(lineText)
+    ) {
+      throw toolError();
+    }
+    rows.push(`/codebase/${file.relativePath}:${lineNumber}:${sourceWindow(lineText.replace(/[\r\n]+$/, ""), submatch.start)}`);
     matches.push({ relativePath: file.relativePath, lineNumber });
   }
-  return { rows, matches, truncated };
+  return { rows, matches, truncated, exhausted, continuation, reason };
 }
 
 function commandResult(status, output, budget, continuation = null, reason = null, code = null) {
@@ -274,6 +299,8 @@ export class ToolExecutor {
     const enumeration = await this.guard.regularFiles(value, this.budget);
     const rows = [];
     let truncated = enumeration.status === "truncated";
+    let continuation = enumeration.continuation;
+    let reason = enumeration.reason;
     this.collectedRgPatterns.push(pattern.slice(0, MAX_RG_PATTERN_LENGTH));
 
     for (let index = 0; index < enumeration.files.length; index += MAX_RG_FILES_PER_BATCH) {
@@ -285,7 +312,7 @@ export class ToolExecutor {
         "--no-follow",
         "--json",
         "--max-count",
-        "50",
+        String(MAX_RG_MATCHES_PER_FILE + 1),
         "--regexp",
         pattern,
         "--",
@@ -326,18 +353,20 @@ export class ToolExecutor {
       }
       if (parsed.truncated) {
         truncated = true;
-        break;
+        continuation ||= parsed.continuation;
+        reason ||= parsed.reason;
       }
+      if (parsed.exhausted) break;
     }
 
-    if (truncated) this.budget.markTruncated(enumeration.reason || "search_truncated");
+    if (truncated) this.budget.markTruncated(reason);
     const output = rows.join("\n") || (truncated ? "(no matches in visited files)" : "(no matches)");
     return this.remember(commandResult(
       truncated ? "truncated" : "complete",
       output,
       this.budget,
-      enumeration.continuation,
-      truncated ? (enumeration.reason || "search_truncated") : null,
+      continuation,
+      truncated ? reason : null,
     ));
   }
 

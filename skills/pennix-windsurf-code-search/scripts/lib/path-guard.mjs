@@ -7,7 +7,6 @@ import {
   lstat as lstatAsync,
   open,
   opendir,
-  readFile,
   realpath as realpathAsync,
   stat as statAsync,
 } from "node:fs/promises";
@@ -260,6 +259,16 @@ function sameFileVersion(left, right) {
     && left.ctimeNs === right.ctimeNs;
 }
 
+export function sourceWindow(text, matchStartByte = 0) {
+  const matchStart = matchStartByte === 0 ? 0
+    : Buffer.from(text).subarray(0, matchStartByte).toString("utf8").length;
+  let start = Math.max(0, matchStart - 80);
+  if (start > 0 && text.codePointAt(start - 1) > 0xffff) start += 1;
+  let end = Math.min(text.length, start + 240);
+  if (end < text.length && text.codePointAt(end - 1) > 0xffff) end -= 1;
+  return `${start > 0 ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}`;
+}
+
 export class PathGuard {
   /**
    * @param {string} projectRoot
@@ -282,6 +291,7 @@ export class PathGuard {
 
     this.root = canonicalRoot;
     this.extraDenyPatterns = extraDenyPatterns.map(validateExtraPattern);
+    this.readVersions = new WeakMap();
   }
 
   /**
@@ -597,6 +607,67 @@ export class PathGuard {
     };
   }
 
+  async #readStableFile(value, file, budget) {
+    let handle;
+    let before;
+    let after;
+    let content;
+    try {
+      handle = await open(file.absolutePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
+      before = await handle.stat({ bigint: true });
+      const pathBefore = await statAsync(file.absolutePath, { bigint: true });
+      if (!sameFileVersion(before, pathBefore)) {
+        budget.markTruncated("candidate_changed");
+        return null;
+      }
+      if (before.size > BigInt(MAX_FILE_BYTES)) throw pathError("FC_OUTPUT_LIMIT");
+      const prior = this.readVersions.get(budget)?.get(file.relativePath);
+      if (prior && !sameFileVersion(prior, before)) {
+        budget.markTruncated("candidate_changed");
+        return null;
+      }
+      content = await handle.readFile({ signal: budget.signal });
+      after = await handle.stat({ bigint: true });
+    } catch (error) {
+      if (error?.code === "FC_OUTPUT_LIMIT") throw error;
+      if (budget.signal.aborted) throw pathError("FC_REMOTE_UNAVAILABLE");
+      throw pathError("FC_PATH_UNAVAILABLE");
+    } finally {
+      try {
+        await handle?.close();
+      } catch {
+        // Validation fails through the version checks; close errors are not public.
+      }
+    }
+
+    budget.assertActive();
+    if (!sameFileVersion(before, after)) {
+      budget.markTruncated("candidate_changed");
+      return null;
+    }
+
+    let current;
+    try {
+      current = await this.resolveExistingAsync(value, { kind: "file" });
+      const pathAfter = await statAsync(current.absolutePath, { bigint: true });
+      if (current.absolutePath !== file.absolutePath || !sameFileVersion(before, pathAfter)) {
+        budget.markTruncated("candidate_changed");
+        return null;
+      }
+    } catch {
+      budget.markTruncated("candidate_changed");
+      return null;
+    }
+
+    let versions = this.readVersions.get(budget);
+    if (!versions) {
+      versions = new Map();
+      this.readVersions.set(budget, versions);
+    }
+    versions.set(file.relativePath, before);
+    return { content, relativePath: current.relativePath };
+  }
+
   async readText(value, startLine = 1, endLine = 80, budget) {
     const file = await this.resolveExistingAsync(value, { kind: "file" });
     if (!budget.tryConsume("files", 1, "file_limit")) {
@@ -605,13 +676,11 @@ export class PathGuard {
       }, "file_limit");
     }
     if (file.stats.size > MAX_FILE_BYTES) throw pathError("FC_OUTPUT_LIMIT");
-    let content;
-    try {
-      content = await readFile(file.absolutePath, { encoding: "utf8", signal: budget.signal });
-    } catch {
-      if (budget.signal.aborted) throw pathError("FC_REMOTE_UNAVAILABLE");
-      throw pathError("FC_PATH_UNAVAILABLE");
+    const read = await this.#readStableFile(value, file, budget);
+    if (!read) {
+      return typedResult("truncated", { output: "(file changed)" }, budget, null, "candidate_changed");
     }
+    const content = read.content.toString("utf8");
     const safeStart = Number.isInteger(startLine) && startLine > 0 ? startLine : 1;
     const requestedEnd = Number.isInteger(endLine) && endLine >= safeStart
       ? endLine
@@ -621,7 +690,7 @@ export class PathGuard {
     if (allLines.at(-1) === "") allLines.pop();
     const lines = allLines.slice(safeStart - 1, safeEnd);
     const output = lines
-      .map((line, index) => `${safeStart + index}:${line.slice(0, 240)}`)
+      .map((line, index) => `${safeStart + index}:${sourceWindow(line)}`)
       .join("\n") || "(empty file)";
     const readRange = lines.length > 0
       ? { start_line: safeStart, end_line: safeStart + lines.length - 1 }
@@ -655,50 +724,16 @@ export class PathGuard {
     const file = await this.resolveExistingAsync(value, { kind: "file" });
     if (!budget.tryConsume("files", 1, "file_limit")) return null;
 
-    let handle;
-    let before;
-    let after;
-    let content;
+    if (file.stats.size > MAX_FILE_BYTES) return null;
+    let read;
     try {
-      handle = await open(file.absolutePath, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
-      before = await handle.stat({ bigint: true });
-      const pathBefore = await statAsync(file.absolutePath, { bigint: true });
-      if (!sameFileVersion(before, pathBefore)) {
-        budget.markTruncated("candidate_changed");
-        return null;
-      }
-      if (before.size > BigInt(MAX_FILE_BYTES)) return null;
-      content = await handle.readFile({ signal: budget.signal });
-      after = await handle.stat({ bigint: true });
-    } catch {
-      if (budget.signal.aborted) throw pathError("FC_REMOTE_UNAVAILABLE");
-      throw pathError("FC_PATH_UNAVAILABLE");
-    } finally {
-      try {
-        await handle?.close();
-      } catch {
-        // Validation fails through the version checks; close errors are not public.
-      }
+      read = await this.#readStableFile(value, file, budget);
+    } catch (error) {
+      if (error?.code === "FC_OUTPUT_LIMIT") return null;
+      throw error;
     }
-
-    budget.assertActive();
-    if (!sameFileVersion(before, after)) {
-      budget.markTruncated("candidate_changed");
-      return null;
-    }
-
-    let current;
-    try {
-      current = await this.resolveExistingAsync(value, { kind: "file" });
-      const pathAfter = await statAsync(current.absolutePath, { bigint: true });
-      if (current.absolutePath !== file.absolutePath || !sameFileVersion(before, pathAfter)) {
-        budget.markTruncated("candidate_changed");
-        return null;
-      }
-    } catch {
-      budget.markTruncated("candidate_changed");
-      return null;
-    }
+    if (!read) return null;
+    const { content } = read;
 
     budget.assertActive();
     if (content.length === 0) return null;
@@ -710,7 +745,7 @@ export class PathGuard {
     if (startLine > lineCount || endLine > lineCount) return null;
 
     return {
-      relativePath: current.relativePath,
+      relativePath: read.relativePath,
       startLine,
       endLine,
       lineCount,

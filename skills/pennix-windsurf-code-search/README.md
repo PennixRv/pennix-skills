@@ -120,6 +120,16 @@ and does not prove semantic correctness or unrestricted whole-repository
 coverage. `truncated` means the returned candidates may be incomplete; it is
 never rendered as a conclusive `(no matches)` result.
 
+Local `rg` results distinguish the 50 matching-line limit per file
+(`file_match_limit`) from the 200-match shared budget (`match_limit`).
+A 51st matching line makes coverage incomplete even when fewer than 200 matches
+were returned. For match limits, the continuation's `next_path` and `next_line` identify the first
+omitted row; local `readfile` can continue there, or a narrower query can reduce
+the search scope. A per-file limit does not stop searches in other file batches.
+Source windows use at most 240 UTF-16 code units without splitting a surrogate
+pair, mark cropped edges with `…`, and place `rg` windows around the first actual
+match instead of always showing the start of a long line.
+
 The JSON `projection` object reports fixed counts only:
 `remote_candidates`, `accepted_candidates`, `recovered_candidates`,
 `rejected_candidates`, `unprocessed_candidates`, and fixed
@@ -153,6 +163,10 @@ revalidates canonical containment, deny rules, and symlink escapes. It then
 opens the approved file and accepts only a 1-based range of at most 200 lines
 that exists in one unchanged file version; empty files, EOF overflow, oversized
 ranges, and files changed during validation are dropped without clamping.
+The first guarded read also pins that file's version for the search invocation.
+An edit before final projection invalidates the old coordinates with
+`candidate_changed`; recovery cannot relabel them against the edited file.
+Run a fresh search after the edit to obtain current coordinates.
 Finally, callers must still inspect the returned source and decide whether it
 actually satisfies the requested behavior. The fixed
 `reason: "local_range_validated"` describes local path/range validation only,
