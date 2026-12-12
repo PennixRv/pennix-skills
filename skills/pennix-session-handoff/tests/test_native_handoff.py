@@ -13,7 +13,7 @@ import test_handoff as fixtures
 
 SKILL = Path(__file__).resolve().parents[1]
 TRELLIS = SKILL.parents[1].parent / "Trellis"
-TRELLIS_FIXTURE_COMMIT = "4d3fd9ffae430bf4026146e882626750521991b0"
+TRELLIS_FIXTURE_COMMIT = "17d60801e001840f6a2b2451ece7c9dad40831ea"
 
 
 @unittest.skipUnless((TRELLIS / ".git").exists(), "pinned native producer checkout is unavailable")
