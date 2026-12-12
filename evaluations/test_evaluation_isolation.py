@@ -69,8 +69,7 @@ class EvaluationIsolationTests(unittest.TestCase):
             accepted, _ = listener.accept()
             accepted.close()
             native = evaluation_isolation.command(
-                [str(codex), "sandbox", "-c", 'sandbox_mode="read-only"',
-                 "-c", "sandbox_read_only.network_access=false", "--", "python3", "-c", script],
+                [str(codex), "sandbox", "-P", ":read-only", "--", "python3", "-c", script],
                 home, workspace, codex_binary=codex)
             tool = subprocess.run(native, capture_output=True, text=True, timeout=20)
             self.assertEqual(tool.returncode, 0, tool.stderr)

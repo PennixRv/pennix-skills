@@ -65,7 +65,8 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
 
     config = tomllib.loads(frozen_bytes(Path(codex_home) / "config.toml", 256 * 1024).decode("utf-8"))
     allowed_config = {"model", "model_provider", "model_reasoning_effort", "model_catalog_json",
-                      "web_search", "model_providers", "features", "agents", "projects", "hooks"}
+                      "web_search", "model_providers", "features", "agents", "projects", "hooks",
+                      "include_collaboration_mode_instructions"}
     continuation = isolation.get("continuation")
     native_leaf = False
     if suite == "workflow-continuation":
@@ -101,6 +102,7 @@ def _workflow_transport(workspace, codex_home, isolation, provider_args, *, suit
         # The existing config owner also records its explicitly disabled goals field.
         expected_features += tuple({**entry, "goals": False} for entry in expected_features)
     if (set(config) - allowed_config
+            or config.get("include_collaboration_mode_instructions", True) is not True
             or features not in expected_features
             or not isinstance(hook_state, dict) or set(hook_state) - {"state"}
             or not isinstance(hook_state.get("state", {}), dict)

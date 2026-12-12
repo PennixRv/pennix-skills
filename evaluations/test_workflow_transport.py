@@ -690,6 +690,7 @@ class WorkflowTransportTests(unittest.TestCase):
             messages["collaboration_modes"] = modes = {}
         plan = modes.get("plan")
         modes["default"] = "synthetic-targeted-default-marker"
+        modes["initial"] = modes["default"]
         self.catalog.write_text(json.dumps(catalog))
         self.assertEqual(modes.get("plan"), plan)
         upstream, calls = self.fake_upstream(capture_mode=True)
@@ -699,7 +700,7 @@ class WorkflowTransportTests(unittest.TestCase):
             for mode in ("default", "plan"):
                 session = meter.session("fixture:mode-" + mode)
                 self.isolation.update(evaluation_token=session["token"], metered_base_url=session["base_url"])
-                self.configure()
+                self.configure(extra="include_collaboration_mode_instructions=true")
                 status, _thread, observation = app_server_cases.collect(
                     {"suite": "workflow-fault", "prompt": "Only a synthetic plan, no implementation.",
                      "collaboration_mode": mode}, self.workspace, self.root / (mode + ".jsonl"),
