@@ -41,6 +41,15 @@ class DecisionGrillContractTests(unittest.TestCase):
         for marker in ("原生阻塞式 `request_user_input`", "不因时间默认采用推荐", "保留必要未决项并停止其依赖动作", "可选问题空回执服从更高优先级宿主合同"):
             self.assertIn(marker, self.content)
 
+    def test_necessary_question_uses_sync_or_one_final_text_fallback(self) -> None:
+        self.assertIn("仍须先做同一项关键查证，先查清影响和可行选项", self.content)
+        channel = self.content.split("## 原生交互与收口", 1)[1].split("\n## ", 1)[0]
+        self.assertLess(channel.index("同步入口可用且用途允许"), channel.index("宿主允许正文回退"))
+        for marker in ("不先在进度消息预问", "不为同步提问登记", "在同一回合按实际语义记录并继续",
+                       "先完成不依赖答复且已授权的工作", "在最终消息中提出一次具体问题",
+                       "不因未得到预期答复改用正文重复提问"):
+            self.assertIn(marker, channel)
+
     def test_native_interaction_is_not_discovered_through_nested_mcp_tools(self) -> None:
         for marker in (
             "属于宿主原生交互",

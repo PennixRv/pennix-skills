@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package, memory and secret-boundary regressions for schema 12."""
+"""Package, memory and secret-boundary regressions for the current schema."""
 
 import json
 import copy
@@ -33,7 +33,7 @@ class StreamingHandoffTests(unittest.TestCase):
 
     def test_history_is_bound_and_not_embedded_in_core(self):
         payload = self.write()
-        self.assertEqual(payload["schema_version"], 12)
+        self.assertEqual(payload["schema_version"], 13)
         self.assertNotIn("conversation", payload)
         history = self.core.with_name("session-handoff-history.jsonl")
         self.assertTrue(history.is_file())
@@ -94,7 +94,7 @@ class StreamingHandoffTests(unittest.TestCase):
                 renderer = fixtures.SKILL / "scripts/render_handoff_prompt.py"
                 result = subprocess.run([sys.executable, str(renderer), "--project-root", str(self.root), "--handoff", relative], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertFalse(self.core.with_name("session-handoff-prompt.md").exists())
+                self.assertEqual(result.stdout, "")
         self.assertFalse((self.root / handoff.LIFECYCLE_RUNTIME).exists())
 
     def test_history_missing_symlink_and_noncanonical_lines_are_rejected(self):
@@ -140,11 +140,11 @@ class StreamingHandoffTests(unittest.TestCase):
         request = handoff._request(self.root, self.fixture.make_request(self.root))
         identifier = handoff._handoff_id()
         history = self.root / "generated.jsonl"
-        payload = handoff.build(self.root, request, identifier, history)
+        payload, prompt = handoff.build(self.root, request, identifier, history)
         destination = handoff._destination(self.root, create_id=identifier)[1]
         with mock.patch.object(handoff.os, "rename", side_effect=OSError("injected publication failure")):
             with self.assertRaises(OSError):
-                handoff._atomic_json(destination, payload, history)
+                handoff._atomic_json(destination, payload, history, prompt)
         self.assertFalse(destination.parent.exists())
         self.assertEqual(list(destination.parent.parent.iterdir()), [])
         with mock.patch.object(handoff.sqlite3, "connect", side_effect=handoff.sqlite3.OperationalError("injected index failure")):
@@ -158,7 +158,6 @@ class StreamingHandoffTests(unittest.TestCase):
     def ready_retention_package(self):
         payload = self.write()
         relative, identifier = str(self.core.relative_to(self.root)), payload["handoff_id"]
-        self.core.with_name("session-handoff-prompt.md").write_text("prompt\n")
         handoff.lifecycle_prepare(self.root, relative, "core_only")
         handoff.lifecycle_seal(self.root, relative, explicit=True)
         handoff._append_event(self.root, identifier, "admit", {"source": "boundary_sealed", "target": "reconciled", "retention": "archive_eligible"}, ["target=session:target"])
@@ -291,7 +290,8 @@ class StreamingHandoffTests(unittest.TestCase):
             run(fixtures.SCRIPT, "prepare", "--handoff", relative)
             run(fixtures.SCRIPT, "seal", "--handoff", relative, "--explicit-user-request")
             attestation = self.root / "resource-attestation.json"
-            attestation.write_text(json.dumps({"target_source": "session:target", "core_view_read": True, "prompt_read": True, "trellis_started": True, "facts_reconciled": True, "action_authorized": False, "task_disposition": "none", "task_path": None, "history_read": "full", "history_refs": [{"event_index": None, "offset": 0, "next_offset": payload["history"]["characters"]}]}))
+            prompt_sha256 = run(fixtures.SCRIPT, "read", "--handoff", relative, "--view", "prompt")["prompt_sha256"]
+            attestation.write_text(json.dumps({"target_source": "session:target", "core_view_read": True, "prompt_read": True, "prompt_sha256": prompt_sha256, "trellis_started": True, "facts_reconciled": True, "action_authorized": False, "task_disposition": "none", "task_path": None, "history_read": "full", "history_refs": [{"event_index": None, "offset": 0, "next_offset": payload["history"]["characters"]}]}))
             run(fixtures.SCRIPT, "admit", "--handoff", relative, "--attestation", str(attestation.relative_to(self.root)), target="target")
             if scale == 100000:
                 receipt = handoff._lifecycle_path(self.root, identifier)

@@ -99,6 +99,11 @@ class HandoffTests(unittest.TestCase):
     def run_cli(self, root: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["python3", str(SCRIPT), "--project-root", str(root), *arguments], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
 
+    def prompt_sha256(self, root: Path, relative: str) -> str:
+        result = self.run_cli(root, "read", "--handoff", relative, "--view", "prompt")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return json.loads(result.stdout)["prompt_sha256"]
+
     def make_request(self, root: Path, rollout: Path | None = None, capsule: str = "verified fixture decisions and risks") -> Path:
         handle = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
         request = Path(handle.name)
@@ -163,7 +168,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(destination.stat().st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(destination.parent.stat().st_mode), 0o700)
         payload = json.loads(destination.read_text(encoding="utf-8"))
-        self.assertEqual(payload["schema_version"], 12)
+        self.assertEqual(payload["schema_version"], 13)
         self.assertEqual(set(payload["source"]["rollout"]), {"path", "session_id", "capture_end", "record_count", "parser_version"})
         records = self.history_records(destination)
         timeline = [record["value"] for record in records if record["type"] == "timeline"]
@@ -251,7 +256,7 @@ class HandoffTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertNotIn("Traceback", result.stderr)
         self.assertFalse((root / handoff.LIFECYCLE_RUNTIME).exists())
-        self.assertFalse(core.with_name("session-handoff-prompt.md").exists())
+        self.assertTrue(core.with_name("session-handoff-prompt.md").is_file())
 
     def test_empty_capsule_is_rejected_without_creating_a_package(self) -> None:
         root = self.make_git_root()
@@ -356,11 +361,10 @@ class HandoffTests(unittest.TestCase):
         check({**base, "history_read": "partial", "history_refs": [{"event_index": 1, "offset": 0, "next_offset": candidate_size}]})
         full = {**base, "history_read": "full", "history_refs": [{"event_index": None, "offset": size // 2, "next_offset": size}, {"event_index": None, "offset": 0, "next_offset": size // 2}]}
         check(full)
-        (root / relative).with_name("session-handoff-prompt.md").write_text("prompt\n")
         handoff.lifecycle_prepare(root, relative, "core_only")
         handoff.lifecycle_seal(root, relative, explicit=True)
         attestation = root / "attestation.json"
-        attestation.write_text(json.dumps(full))
+        attestation.write_text(json.dumps({**full, "prompt_sha256": self.prompt_sha256(root, relative)}))
         with mock.patch.dict(os.environ, {"FIXTURE_TARGET": "target"}):
             result = handoff.lifecycle_admit(root, relative, "attestation.json")
             self.assertEqual(result[1]["status"], "recorded")
@@ -380,26 +384,63 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(written.returncode, 0, written.stderr)
         relative = self.handoff_path_from(written.stdout)
         self.assertEqual(self.run_cli(root, "prepare", "--handoff", relative, "--mode", "core_only").returncode, 0)
-        package = root / Path(relative).parent
-        (package / "session-handoff-prompt.md").write_text("handoff prompt\n", encoding="utf-8")
         observation = root / ".trellis/.runtime/observation.json"
         observation.parent.mkdir(parents=True, exist_ok=True)
         proof = {
             "availability": "available",
             "boundary": {"status": "sealed", "proof_ref": "boundary-proof"},
-            "source_session": {"status": "verified", "identity": "fixture-session"},
+            "source_session": {"status": "verified", "identity": "session:foreign"},
             "capsule": {"status": "verified", "proof_ref": "capsule-proof"},
             "task": {"status": "completed", "completion_artifact": "task-proof"},
             "memory": {"status": "verified", "proof_ref": "memory-proof"},
         }
         observation.write_text(json.dumps(proof), encoding="utf-8")
-        self.assertEqual(self.run_cli(root, "finalize", "--handoff", relative, "--observation", str(observation.relative_to(root))).returncode, 0)
+        finalize = ("finalize", "--handoff", relative, "--observation", str(observation.relative_to(root)))
+        _, _, payload = handoff._core(root, relative)
+        receipt = handoff._lifecycle_path(root, payload["handoff_id"])
+        before = receipt.read_bytes()
+        self.assertIn("different source session", self.run_cli(root, *finalize).stdout)
+        proof["source_session"]["identity"] = "session:source"
+        observation.write_text(json.dumps(proof), encoding="utf-8")
+        self.assertIn("observation cannot seal", self.run_cli(root, *finalize).stdout)
+        self.assertEqual(receipt.read_bytes(), before)
+        self.assertEqual(handoff.lifecycle_status(root, relative)["status"], "pending")
+        with mock.patch.dict(os.environ, {"FIXTURE_TARGET": "foreign"}):
+            self.assertIn("prepared source session", self.run_cli(root, "seal", "--handoff", relative, "--explicit-user-request").stdout)
+            self.assertIn("captured source session", self.run_cli(root, "prepare", "--handoff", relative).stdout)
+        self.assertEqual(self.run_cli(root, "seal", "--handoff", relative, "--explicit-user-request").returncode, 0)
+        self.assertEqual(self.run_cli(root, *finalize).returncode, 0)
         attestation = root / ".trellis/.runtime/attestation.json"
-        attestation.write_text(json.dumps({
+        attestation_data = {
             "target_source": "session:target", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
-        }), encoding="utf-8")
+        }
+        other = self.run_cli(root, "write", "--request", str(self.make_request(root)), "--explicit-user-request")
+        other_relative = self.handoff_path_from(other.stdout)
+        admit = ("admit", "--handoff", relative, "--attestation", str(attestation.relative_to(root)))
+        before = receipt.read_bytes()
+        paired = (root / relative).with_name(handoff.PROMPT_NAME)
+        core = root / relative
+        original_core = core.read_bytes()
+        original_prompt = paired.read_bytes()
+        with mock.patch.dict(os.environ, {"FIXTURE_TARGET": "target"}):
+            for digest in ({}, {"prompt_sha256": self.prompt_sha256(root, other_relative)}):
+                attestation.write_text(json.dumps({**attestation_data, **digest}), encoding="utf-8")
+                self.assertIn("requires the prompt_sha256", self.run_cli(root, *admit).stdout)
+            attestation_data["prompt_sha256"] = self.prompt_sha256(root, relative)
+            attestation.write_text(json.dumps(attestation_data), encoding="utf-8")
+            paired.write_bytes((root / other_relative).with_name(handoff.PROMPT_NAME).read_bytes())
+            self.assertIn("does not match the package digest", self.run_cli(root, *admit).stdout)
+            self.assertIn("does not match the package digest", self.run_cli(root, "read", "--handoff", relative, "--view", "prompt").stdout)
+            payload["prompt_sha256"] = self.prompt_sha256(root, other_relative)
+            core.write_text(json.dumps(payload), encoding="utf-8")
+            attestation.write_text(json.dumps({**attestation_data, "prompt_sha256": payload["prompt_sha256"]}), encoding="utf-8")
+            self.assertIn("differs from the prepare receipt", self.run_cli(root, *admit).stdout)
+            self.assertEqual(receipt.read_bytes(), before)
+            core.write_bytes(original_core)
+            paired.write_bytes(original_prompt)
+            attestation.write_text(json.dumps(attestation_data), encoding="utf-8")
         with mock.patch.dict(os.environ, {"FIXTURE_TARGET": "target"}):
             blocked = handoff.lifecycle_admit(root, relative, str(attestation.relative_to(root)))
         self.assertEqual(blocked[1]["status"], "recorded")
@@ -427,15 +468,15 @@ class HandoffTests(unittest.TestCase):
         relative = self.handoff_path_from(written.stdout)
         payload = json.loads((root / relative).read_text(encoding="utf-8"))
         self.assertEqual(payload["memory_projection"]["semantic_capsule"], capsule)
-        (root / relative).with_name("session-handoff-prompt.md").write_text("prompt\n", encoding="utf-8")
         prepared = self.run_cli(root, "prepare", "--handoff", relative, "--mode", "core_only")
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        handoff.lifecycle_seal(root, relative, explicit=True)
         observation = root / ".trellis/.runtime/observation.json"
         observation.parent.mkdir(parents=True, exist_ok=True)
         observation.write_text(json.dumps({
             "availability": "available",
             "boundary": {"status": "sealed", "proof_ref": "boundary-proof"},
-            "source_session": {"status": "verified", "identity": "fixture-session"},
+            "source_session": {"status": "verified", "identity": "session:source"},
             "capsule": {"status": "verified", "proof_ref": "capsule-proof"},
             "task": {"status": "incomplete", "completion_artifact": None},
             "memory": {"status": "unverified", "proof_ref": None},
@@ -446,6 +487,7 @@ class HandoffTests(unittest.TestCase):
         attestation.parent.mkdir(parents=True, exist_ok=True)
         attestation.write_text(json.dumps({
             "target_source": "session:target", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
@@ -456,6 +498,7 @@ class HandoffTests(unittest.TestCase):
 
         attestation.write_text(json.dumps({
             "target_source": "session:other", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
@@ -467,6 +510,7 @@ class HandoffTests(unittest.TestCase):
         os.environ["FIXTURE_TARGET"] = "target"
         attestation.write_text(json.dumps({
             "target_source": "session:target", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
@@ -546,17 +590,21 @@ class HandoffTests(unittest.TestCase):
             "trellis_started": False, "facts_reconciled": False, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
+        prompt = (root / relative).with_name(handoff.PROMPT_NAME)
+        original_prompt = prompt.read_bytes()
+        prompt.unlink()
         with self.assertRaisesRegex(handoff.ContractError, "paired handoff prompt"):
             handoff.lifecycle_admit(root, relative, str(attestation.relative_to(root)))
+        prompt.write_bytes(original_prompt)
         handoff_id = Path(relative).parts[-2]
         self.assertEqual(sum(event["target_status"] == "reconciled" for event in handoff._read_events(handoff._lifecycle_path(root, handoff_id), handoff_id)), 0)
 
-        (root / relative).with_name("session-handoff-prompt.md").write_text("prompt\n", encoding="utf-8")
+        handoff.lifecycle_seal(root, relative, explicit=True)
         observation = root / ".trellis/.runtime/observation.json"
         observation.write_text(json.dumps({
             "availability": "available",
             "boundary": {"status": "sealed", "proof_ref": "boundary-proof"},
-            "source_session": {"status": "verified", "identity": "fixture-session"},
+            "source_session": {"status": "verified", "identity": "session:source"},
             "capsule": {"status": "verified", "proof_ref": "capsule-proof"},
             "task": {"status": "incomplete", "completion_artifact": None},
             "memory": {"status": "unverified", "proof_ref": None},
@@ -581,6 +629,7 @@ class HandoffTests(unittest.TestCase):
         self.assertEqual(handoff.lifecycle_admit(root, relative, str(attestation.relative_to(root)))[1]["status"], "incomplete")
         attestation.write_text(json.dumps({
             "target_source": "session:target", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
@@ -604,8 +653,10 @@ class HandoffTests(unittest.TestCase):
             "task": {"status": "incomplete", "completion_artifact": None},
             "memory": {"status": "unverified", "proof_ref": None},
         }), encoding="utf-8")
+        (root / relative).with_name(handoff.PROMPT_NAME).unlink()
         missing = self.run_cli(root, "finalize", "--handoff", relative, "--observation", str(observation.relative_to(root)))
         self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("paired handoff prompt", missing.stdout)
         handoff_id = Path(relative).parts[-2]
         self.assertEqual([event["event_type"] for event in handoff._read_events(handoff._lifecycle_path(root, handoff_id), handoff_id)], ["prepare"])
 
@@ -667,37 +718,37 @@ class HandoffTests(unittest.TestCase):
         observation.write_text(json.dumps({
             "availability": "available",
             "boundary": {"status": "sealed", "proof_ref": "local-boundary"},
-            "source_session": {"status": "verified", "identity": "source-session"},
+            "source_session": {"status": "verified", "identity": "session:source"},
             "capsule": {"status": "verified", "proof_ref": "local-capsule"},
             "task": {"status": "completed", "completion_artifact": "task-complete"},
             "memory": {"status": "verified", "proof_ref": "local-memory"},
         }), encoding="utf-8")
-        (package / "session-handoff-prompt.md").write_text("handoff prompt\n", encoding="utf-8")
+        handoff.lifecycle_seal(root, relative, explicit=True)
         finalized = self.run_cli(root, "finalize", "--handoff", relative, "--observation", str(observation.relative_to(root)))
         self.assertEqual(finalized.returncode, 0, finalized.stderr)
         self.assertEqual(json.loads(finalized.stdout)["status"], "recorded")
         attestation = root / "attestation.json"
         attestation.write_text(json.dumps({
             "target_source": "session:target-session", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
-        (package / "session-handoff-prompt.md").write_text("handoff prompt\n", encoding="utf-8")
         os.environ["FIXTURE_TARGET"] = "target-session"
         self.addCleanup(os.environ.pop, "FIXTURE_TARGET", None)
         admitted = self.run_cli(root, "admit", "--handoff", relative, "--attestation", str(attestation.relative_to(root)))
         self.assertEqual(admitted.returncode, 0, admitted.stderr)
         self.assertEqual(json.loads(admitted.stdout)["status"], "recorded")
         prompt = package / "session-handoff-prompt.md"
-
+        original_prompt = prompt.read_bytes()
         prompt.unlink()
         missing_canonical_prompt = self.run_cli(root, "retention", "archive", "--handoff", relative, "--confirm-handoff-id", handoff_id)
         self.assertEqual(missing_canonical_prompt.returncode, 0)
         self.assertFalse(json.loads(missing_canonical_prompt.stdout)["eligible"])
-        self.assertEqual(json.loads(self.run_cli(root, "status", "--handoff", relative).stdout)["state"]["retention"], "archive_eligible")
+        self.assertEqual(handoff.inspect_handoff(root, relative)["historical_lifecycle"]["state"]["retention"], "archive_eligible")
         archive = handoff.storage.zip_path(root, handoff_id)
         self.assertFalse(archive.exists())
-        prompt.write_text("handoff prompt\n", encoding="utf-8")
+        prompt.write_bytes(original_prompt)
 
         def retention(action):
             preview = self.run_cli(root, "retention", action, "--handoff", relative, "--confirm-handoff-id", handoff_id)
@@ -754,11 +805,11 @@ class HandoffTests(unittest.TestCase):
             results = list(executor.map(lambda _: handoff.lifecycle_prepare(root, relative, "core_only"), range(2)))
         self.assertEqual({result[1]["status"] for result in results}, {"recorded", "idempotent"})
         handoff_id = Path(relative).parts[-2]
-        (root / relative).with_name("session-handoff-prompt.md").write_text("handoff prompt\n", encoding="utf-8")
         attestation = root / ".trellis/.runtime" / "attestation.json"
         attestation.parent.mkdir(parents=True, exist_ok=True)
         attestation.write_text(json.dumps({
             "target_source": "session:fixture-session", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True,
+            "prompt_sha256": self.prompt_sha256(root, relative),
             "trellis_started": True, "facts_reconciled": True, "action_authorized": False,
             "task_disposition": "none", "task_path": None,
         }), encoding="utf-8")
@@ -798,15 +849,15 @@ class HandoffTests(unittest.TestCase):
         written = self.run_cli(root, "write", "--request", str(self.make_request(root, capsule="capsule")), "--explicit-user-request")
         relative = self.handoff_path_from(written.stdout)
         handoff.lifecycle_prepare(root, relative, "core_only")
-        (root / relative).with_name("session-handoff-prompt.md").write_text("prompt\n")
         with self.assertRaisesRegex(handoff.ContractError, "explicit-user-request"):
             handoff.lifecycle_seal(root, relative, explicit=False)
         handoff.lifecycle_seal(root, relative, explicit=True)
         self.assertEqual(handoff.lifecycle_status(root, relative)["status"], "ready")
         attestation = root / "attestation.json"
         payload = {"target_source": "session:source", "core_view_read": True, "history_read": "none", "history_refs": [], "prompt_read": True, "trellis_started": True, "facts_reconciled": True, "action_authorized": False, "task_disposition": "none", "task_path": None}
+        payload["prompt_sha256"] = self.prompt_sha256(root, relative)
         attestation.write_text(json.dumps(payload))
-        with self.assertRaisesRegex(handoff.ContractError, "prepared source session"):
+        with self.assertRaisesRegex(handoff.ContractError, "handoff source session"):
             handoff.lifecycle_admit(root, relative, "attestation.json")
         with mock.patch.dict(os.environ, {"FIXTURE_TARGET": "target"}):
             payload["target_source"] = "session:target"
@@ -820,6 +871,7 @@ class HandoffTests(unittest.TestCase):
         relative = self.handoff_path_from(written.stdout)
         core = root / relative
         current = json.loads(core.read_text())
+        core.with_name(handoff.PROMPT_NAME).unlink()
         observation = root / ".trellis/.runtime/observation.json"
         observation.parent.mkdir(parents=True, exist_ok=True)
         observation.write_text(json.dumps({
@@ -865,13 +917,39 @@ class HandoffTests(unittest.TestCase):
                 for label, args in operations.items():
                     result = self.run_cli(root, *args, "--handoff", relative)
                     preview_only = label in {"retention", "restore", "reopen", "purge"} and version in (8, 9)
-                    self.assertEqual(result.returncode, 0 if preview_only else 2, label)
+                    self.assertEqual(result.returncode, 0 if preview_only else 2, (label, result.stdout))
                     if preview_only:
                         self.assertEqual(json.loads(result.stdout)["status"], "preview")
                     self.assertNotIn("Traceback", result.stderr)
                 self.assertEqual(self.run_cli(root, "ownership", "status", "--handoff", relative).returncode, 2)
                 self.assertEqual((core.read_bytes(), receipt.read_bytes()), before)
                 shutil.rmtree(archive)
+
+    def test_schema_12_reads_the_original_pair_but_cannot_admit_again(self) -> None:
+        root = self.make_git_root()
+        self.addCleanup(shutil.rmtree, root)
+        written = self.run_cli(root, "write", "--request", str(self.make_request(root)), "--explicit-user-request")
+        relative = self.handoff_path_from(written.stdout)
+        core = root / relative
+        handoff.lifecycle_prepare(root, relative, "core_only")
+        handoff.lifecycle_seal(root, relative, explicit=True)
+        handoff._append_event(root, core.parent.name, "admit",
+                              {"source": "boundary_sealed", "target": "reconciled", "retention": "archive_eligible"},
+                              ["target=session:target"])
+        payload = json.loads(core.read_text())
+        payload["schema_version"] = 12
+        del payload["source"]["session_source"]
+        del payload["prompt_sha256"]
+        core.write_text(json.dumps(payload), encoding="utf-8")
+        before = {path: path.read_bytes() for path in core.parent.iterdir()}
+        page = handoff.read_view(root, relative, "prompt", 0, 8192)
+        self.assertEqual(page["text"].encode(), before[core.with_name(handoff.PROMPT_NAME)])
+        self.assertFalse(page["admission_eligible"])
+        self.assertNotIn("prompt_sha256", page)
+        self.assertEqual(handoff.inspect_handoff(root, relative)["historical_lifecycle"]["state"]["target"], "reconciled")
+        self.assertEqual(handoff.lifecycle_status(root, relative)["status"], "pending")
+        self.assertIn("create a current package", self.run_cli(root, "admit", "--handoff", relative, "--attestation", "unused.json").stdout)
+        self.assertEqual({path: path.read_bytes() for path in core.parent.iterdir()}, before)
 
     def test_invalid_current_is_not_a_taskless_snapshot(self) -> None:
         root = self.make_root()
@@ -1076,14 +1154,12 @@ class HandoffTests(unittest.TestCase):
         handoff_id = Path(relative).parts[-2]
 
         self.assertEqual(self.run_cli(root, "prepare", "--handoff", relative, "--mode", "core_only").returncode, 0)
-        package = root / Path(relative).parent
-        (package / "session-handoff-prompt.md").write_text("handoff prompt\n", encoding="utf-8")
         observation = root / ".trellis/.runtime/observation.json"
         observation.parent.mkdir(parents=True, exist_ok=True)
         observation.write_text(json.dumps({
             "availability": "available",
-            "boundary": {"status": "sealed", "proof_ref": "boundary-proof"},
-            "source_session": {"status": "verified", "identity": "fixture-session"},
+            "boundary": {"status": "unsealed", "proof_ref": None},
+            "source_session": {"status": "verified", "identity": "session:source"},
             "capsule": {"status": "verified", "proof_ref": "capsule-proof"},
             "task": {"status": "incomplete", "completion_artifact": None},
             "memory": {"status": "unverified", "proof_ref": None},

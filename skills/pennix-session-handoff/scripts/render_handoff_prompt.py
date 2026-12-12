@@ -5,15 +5,14 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
+from hashlib import sha256
 import sqlite3
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from handoff import ContractError, _core
+from workflow_contracts import ContractError
 
 
 SCRIPT_PATH = Path(__file__).with_name("handoff.py")
@@ -75,9 +74,13 @@ def _run_lifecycle_status(root: Path, handoff: str) -> Mapping[str, Any]:
     return receipt
 
 
-def _payload(root: Path, relative: str) -> Mapping[str, Any]:
+def _check_pair(root: Path, relative: str) -> None:
+    from handoff import _bound_prompt, _core, _require_current
+
     try:
-        return _core(root, relative)[2]
+        _, core, payload = _core(root, relative)
+        _require_current(payload)
+        _bound_prompt(core.parent, payload)
     except ContractError as exc:
         raise PromptError("handoff 文件无效：%s" % exc) from exc
 
@@ -111,7 +114,7 @@ def _render_document(root: Path, relative: str, payload: Mapping[str, Any]) -> s
         "## 新会话必经路径", "",
         "1. 读取 `AGENTS.md` 和 `.trellis/workflow.md`。",
         "2. 对精确的包 JSON 运行 `$pennix-session-handoff` 核验。",
-        "3. 只有结构核验和源生命周期 receipt 为 `ready` 时，才用 `handoff read --view core` 从 offset=0 开始，沿 next_offset 逐页完整阅读到 complete=true，再完整阅读本交接提示词；历史按需读取。索引、摘要或单页成功不等于完整阅读。",
+        "3. 只有结构核验和源生命周期 receipt 为 `ready` 时，才用 `handoff read --view core` 和 `handoff read --view prompt` 分别从 offset=0 开始，沿 next_offset 读到 complete=true。提示词各页的 prompt_sha256 必须相同；完整读完后在接纳声明中使用该值。历史按需读取。",
         "4. 运行 `$trellis-start`，再将捕获的任务、Git 状态、证据和 pending action 与当前事实比较。",
         "5. 初次接纳期间不要调用 `task.py start` 或 claim 归属，也不要从此快照关闭任务。核心视图缺页、输出截断或中断时不得声明已读；完整的必读和协调序列结束前不要记录接纳。",
         "6. 后续用户指令授权继续此任务时，先依次执行归属 `claim` 和 `consume`；两者只完成当前直接目标会话的任务归属变更，不推进阶段。随后使用 `$trellis-continue` 按实际分类和阶段继续。只读研究不以 task.py start 推定实施授权；变更工作只有在当前阶段授权与接受门禁满足时才开始；已经运行的工作恢复其检查点。后续授权后的继续或会话内压缩不重跑初次接纳的停止步骤。",
@@ -152,39 +155,11 @@ def _render_document(root: Path, relative: str, payload: Mapping[str, Any]) -> s
         "", "### 覆盖范围说明", "",
         "- 历史文件：`%s`；SHA-256：`%s`；记录数：%d。程序核验整包，代理按需查阅历史。" % (history["path"], history["sha256"], history["records"]),
         "- 程序校验不等于代理语义阅读；使用 core_view_read 和 history_read/history_refs 如实声明实际范围。",
-        "- core JSON 和配对历史 JSONL 共同组成规范资产；本提示词只是紧凑导航视图。",
+        "- core JSON 绑定配对历史和本提示词的内容；本提示词只提供导航。",
         "", "## Pending", "", "- 下一步：%s" % pending["next_action"],
         "", "### 阻塞项", "", _markdown_list(pending["blockers"]), "### 风险", "", _markdown_list(pending["risks"]),
     ])
     return "\n".join(lines).rstrip() + "\n"
-
-
-def _atomic_prompt(destination: Path, content: str) -> None:
-    encoded = content.encode("utf-8")
-    if destination.exists():
-        if destination.is_symlink() or not destination.is_file():
-            raise PromptError("交接 prompt 路径不安全")
-        if destination.read_bytes() != encoded:
-            raise PromptError("配对 prompt 已存在且内容不同")
-        return
-    temporary: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile("wb", dir=destination.parent, delete=False) as handle:
-            temporary = Path(handle.name)
-            handle.write(encoded)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
-        os.replace(temporary, destination)
-        directory_fd = os.open(destination.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    except OSError as exc:
-        if temporary is not None and temporary.exists():
-            temporary.unlink()
-        raise PromptError("无法写入配对交接 prompt") from exc
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -193,21 +168,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         root = Path(args.project_root).expanduser().resolve(strict=True)
         _run_validate(root, args.handoff)
         _run_lifecycle_status(root, args.handoff)
-        payload = _payload(root, args.handoff)
-        prompt_relative = str(Path(args.handoff).with_name(PROMPT_NAME))
-        _atomic_prompt(root / prompt_relative, _render_document(root, args.handoff, payload))
+        _check_pair(root, args.handoff)
         entry = (
             "当前会话位于 %s。先读取 `AGENTS.md` 和 `.trellis/workflow.md`，再使用 "
             "`$pennix-session-handoff` 对 `%s` 运行 `handoff validate --handoff %s`；只有 receipt 为 `ready` 才继续。"
-            "再核验源生命周期 status 为 ready。随后用 `handoff read --handoff %s --view core` 逐页完整阅读必读核心视图，沿 next_offset 续读到 complete，再完整阅读 `%s`；完整历史保留并按需读取。按 `$trellis-start` 严格核对并收敛交接 task；不得执行 pending next action，停在可继续交接前会话任务的现场。"
-            % (json.dumps(str(root), ensure_ascii=False), args.handoff, args.handoff, args.handoff, prompt_relative)
+            "再核验源生命周期 status 为 ready。随后用 `handoff read --handoff %s --view core` 和 "
+            "`handoff read --handoff %s --view prompt`，分别沿 next_offset 完整阅读到 complete=true；记录提示词各页共有的 prompt_sha256。历史按需读取。按 `$trellis-start` 严格核对并收敛交接 task；不得执行 pending next action，停在可继续交接前会话任务的现场。"
+            % (json.dumps(str(root), ensure_ascii=False), args.handoff, args.handoff, args.handoff, args.handoff)
         )
         print("可直接复制到新会话的短提示词：\n\n```text\n%s\n```" % entry)
         return 0
     except (OSError, PromptError, UnicodeError, RecursionError, MemoryError, sqlite3.Error) as exc:
-        reason = str(exc) if isinstance(exc, PromptError) else "无法完成本地交接包读取或写入"
+        reason = str(exc) if isinstance(exc, PromptError) else "无法读取本地交接包"
         print("pennix-session-handoff：%s" % reason, file=sys.stderr)
         return 2
+
+
+def prompt_digest(text: str) -> str:
+    return sha256(text.encode("utf-8")).hexdigest()
 
 
 if __name__ == "__main__":

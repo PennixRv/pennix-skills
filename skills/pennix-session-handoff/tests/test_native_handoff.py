@@ -103,8 +103,10 @@ class NativeHandoffTests(unittest.TestCase):
         current = json.loads(native("current", "--json").stdout)
         target_source = current["session_source"]
         attestation = root / ".trellis/.runtime/attestation.json"
+        prompt_sha256 = handoff("read", "--handoff", package, "--view", "prompt")["prompt_sha256"]
         attestation.write_text(json.dumps({
             "target_source": target_source, "core_view_read": True, "prompt_read": True,
+            "prompt_sha256": prompt_sha256,
             "trellis_started": True, "facts_reconciled": True, "history_read": "none",
             "history_refs": [], "action_authorized": False, "task_disposition": "incomplete",
             "task_path": ".trellis/tasks/in_progress/demo",
@@ -124,6 +126,8 @@ class NativeHandoffTests(unittest.TestCase):
                 page = handoff("read", "--handoff", package, "--view", view,
                                "--offset", str(offset), "--length", "257")
                 self.assertEqual(page["offset"], offset)
+                if view == "prompt":
+                    self.assertEqual(page["prompt_sha256"], prompt_sha256)
                 pages.append(page["text"])
                 offset = page["next_offset"]
                 if page["complete"]:
@@ -158,6 +162,7 @@ class NativeHandoffTests(unittest.TestCase):
         current = json.loads(native("current", "--json").stdout)
         value = json.loads(attestation.read_text())
         value["target_source"] = current["session_source"]
+        value["prompt_sha256"] = handoff("read", "--handoff", package, "--view", "prompt")["prompt_sha256"]
         attestation.write_text(json.dumps(value))
         admission = ["admit", "--handoff", package, "--attestation", str(attestation.relative_to(root))]
         handoff(*admission)

@@ -57,8 +57,10 @@ class RenderHandoffPromptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return json.loads(result.stdout)["handoff_path"]
 
-    def test_ready_renderer_creates_colocated_prompt_and_short_index(self) -> None:
+    def test_ready_renderer_emits_short_index_for_already_published_pair(self) -> None:
         relative = self.write()
+        prompt = self.root / Path(relative).with_name("session-handoff-prompt.md")
+        before = prompt.read_bytes()
         rendered = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
         self.assertTrue(rendered.stdout.startswith("可直接复制到新会话的短提示词：\n\n```text\n"))
@@ -66,11 +68,12 @@ class RenderHandoffPromptTests(unittest.TestCase):
         self.assertIn("当前会话位于", rendered.stdout)
         self.assertNotIn("新开 Codex 会话", rendered.stdout)
         self.assertIn("完整阅读", rendered.stdout)
-        self.assertIn("必读核心视图", rendered.stdout)
+        self.assertIn("--view core", rendered.stdout)
+        self.assertIn("--view prompt", rendered.stdout)
+        self.assertIn("prompt_sha256", rendered.stdout)
         self.assertIn("不得执行 pending next action", rendered.stdout)
         self.assertIn("$pennix-session-handoff", rendered.stdout)
-        prompt = self.root / Path(relative).with_name("session-handoff-prompt.md")
-        self.assertTrue(prompt.is_file())
+        self.assertEqual(prompt.read_bytes(), before)
         self.assertIn("新会话必经路径", prompt.read_text(encoding="utf-8"))
         prompt_text = prompt.read_text(encoding="utf-8")
         self.assertIn("$trellis-finish-work", prompt_text)
@@ -145,11 +148,13 @@ class RenderHandoffPromptTests(unittest.TestCase):
 
     def test_invalid_package_never_emits_prompt(self) -> None:
         relative = self.write()
+        prompt = (self.root / relative).with_name("session-handoff-prompt.md")
+        before = prompt.read_bytes()
         (self.root / relative).write_text("changed\n", encoding="utf-8")
         rendered = self.run_cli(RENDER, "--handoff", relative)
         self.assertNotEqual(rendered.returncode, 0)
         self.assertEqual(rendered.stdout, "")
-        self.assertFalse((self.root / Path(relative).with_name("session-handoff-prompt.md")).exists())
+        self.assertEqual(prompt.read_bytes(), before)
         self.assertIn("handoff 未就绪: recovery_required", rendered.stderr)
 
     def test_renderer_is_idempotent_after_source_becomes_ready(self) -> None:
@@ -157,12 +162,13 @@ class RenderHandoffPromptTests(unittest.TestCase):
         prepared_prompt = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(prepared_prompt.returncode, 0, prepared_prompt.stderr)
         self.assertEqual(self.run_cli(HANDOFF, "prepare", "--handoff", relative, "--mode", "core_only").returncode, 0)
+        self.assertEqual(self.run_cli(HANDOFF, "seal", "--handoff", relative, "--explicit-user-request").returncode, 0)
         observation = self.root / ".trellis/.runtime/observation.json"
         observation.parent.mkdir(parents=True, exist_ok=True)
         observation.write_text(json.dumps({
             "availability": "available",
             "boundary": {"status": "sealed", "proof_ref": "boundary-proof"},
-            "source_session": {"status": "verified", "identity": None},
+            "source_session": {"status": "verified", "identity": "session:source"},
             "capsule": {"status": "verified", "proof_ref": "capsule-proof"},
             "task": {"status": "incomplete", "completion_artifact": None},
             "memory": {"status": "unverified", "proof_ref": None},
@@ -178,9 +184,11 @@ class RenderHandoffPromptTests(unittest.TestCase):
         core = self.root / relative
         payload = json.loads(core.read_text())
         prompt = core.with_name("session-handoff-prompt.md")
-        for version in (8, 9, 10):
+        for version in (8, 9, 10, 12):
             with self.subTest(version=version):
                 payload["schema_version"] = version
+                payload.pop("prompt_sha256", None)
+                payload["source"].pop("session_source", None)
                 core.write_text(json.dumps(payload))
                 prompt.unlink(missing_ok=True)
                 self.assertNotEqual(self.run_cli(RENDER, "--handoff", relative).returncode, 0)
@@ -200,16 +208,18 @@ class RenderHandoffPromptTests(unittest.TestCase):
         result = self.run_cli(RENDER, "--handoff", relative)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(prompt.read_bytes(), before)
-        self.assertIn("配对 prompt 已存在且内容不同", result.stderr)
+        self.assertIn("does not match the package digest", result.stderr)
 
     def test_pending_lifecycle_never_emits_prompt(self) -> None:
         relative = self.write()
+        prompt = (self.root / relative).with_name("session-handoff-prompt.md")
+        before = prompt.read_bytes()
         prepared = self.run_cli(HANDOFF, "prepare", "--handoff", relative, "--mode", "core_only")
         self.assertEqual(prepared.returncode, 0, prepared.stderr)
         rendered = self.run_cli(RENDER, "--handoff", relative)
         self.assertNotEqual(rendered.returncode, 0)
         self.assertEqual(rendered.stdout, "")
-        self.assertFalse((self.root / Path(relative).with_name("session-handoff-prompt.md")).exists())
+        self.assertEqual(prompt.read_bytes(), before)
         self.assertIn("handoff lifecycle 未就绪: pending", rendered.stderr)
 
 

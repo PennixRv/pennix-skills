@@ -229,7 +229,7 @@ def validate_observation(value: Any) -> Dict[str, Any]:
 
 
 def validate_attestation(value: Any) -> Dict[str, Any]:
-    if not isinstance(value, dict) or set(value) != {
+    if not isinstance(value, dict) or set(value) - {"prompt_sha256"} != {
         "target_source", "core_view_read", "prompt_read", "trellis_started", "facts_reconciled",
         "action_authorized", "task_disposition", "task_path",
         "history_read", "history_refs"
@@ -241,6 +241,9 @@ def validate_attestation(value: Any) -> Dict[str, Any]:
     for field in ("core_view_read", "prompt_read", "trellis_started", "facts_reconciled", "action_authorized"):
         if not isinstance(value[field], bool):
             raise ContractError("attestation.%s is invalid" % field)
+    if "prompt_sha256" in value:
+        if not value["prompt_read"] or not re.fullmatch(r"[0-9a-f]{64}", _text(value["prompt_sha256"], "attestation.prompt_sha256")):
+            raise ContractError("attestation.prompt_sha256 requires a complete prompt read")
     if value["action_authorized"]:
         raise ContractError("initial admission cannot authorize pending action")
     history_read = _text(value["history_read"], "attestation.history_read")
@@ -271,6 +274,8 @@ def validate_attestation(value: Any) -> Dict[str, Any]:
         "task_path": task_path,
         "history_read": history_read, "history_refs": history_refs,
     }
+    if "prompt_sha256" in value:
+        normalized["prompt_sha256"] = value["prompt_sha256"]
     if contains_secret(normalized):
         raise ContractError("attestation contains a possible credential or secret")
     return normalized

@@ -27,9 +27,10 @@ from workflow_contracts import (  # noqa: E402
     validate_observation,
 )
 import handoff_storage as storage  # noqa: E402
+from render_handoff_prompt import PROMPT_NAME, _render_document, prompt_digest  # noqa: E402
 
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 KIND = "pennix-session-handoff"
 PARSER_VERSION = "codex-jsonl-local-v1"
 HANDOFFS = ".trellis/session-handoffs"
@@ -114,8 +115,9 @@ def _task_snapshot_at(root: Path, raw_path: str, expected: Optional[Dict[str, An
     return {"id": task_id, "path": raw_path, "status": status}
 
 
-def _task_snapshot(root: Path) -> Optional[Dict[str, Any]]:
-    current = _task_current(root)
+def _task_snapshot(root: Path, current: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    if current is None:
+        current = _task_current(root)
     selected = current["current_task"]
     if selected is None:
         return None
@@ -600,23 +602,29 @@ def _destination(root: Path, handoff_path: Optional[str] = None, create_id: Opti
     return create_id, base / create_id / HANDOFF_NAME
 
 
-def build(root: Path, request: Dict[str, Any], handoff_id: str, history_path: Path) -> Dict[str, Any]:
+def build(root: Path, request: Dict[str, Any], handoff_id: str, history_path: Path) -> tuple[Dict[str, Any], str]:
     rollout, history = _rollout_descriptor(request["rollout"], history_path)
     evidence = _evidence_snapshot(root, request["evidence_paths"])
-    task = _task_snapshot(root)
+    current = _task_current(root)
+    task = _task_snapshot(root, current)
     source = _source(root, task, evidence, rollout)
     payload: Dict[str, Any] = {
         "schema_version": SCHEMA_VERSION, "kind": KIND, "handoff_id": handoff_id,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z"),
         "project": {"name": root.name},
         "work_context": {"task": task},
-        "source": {"session_label": request["session_label"], "git": source["git"], "evidence": evidence, "rollout": source["rollout_identity"]},
+        "source": {"session_label": request["session_label"], "session_source": _session_source(current),
+                   "git": source["git"], "evidence": evidence, "rollout": source["rollout_identity"]},
         "verified": {"facts": request["facts"], "validation": request["validation"]},
         "history": history,
         "pending": {"next_action": request["next_action"], "blockers": request["blockers"], "risks": request["risks"]},
         "memory_projection": request["memory_projection"], "authorization": dict(AUTHORIZATION),
     }
-    return payload
+    prompt = _render_document(root, f"{HANDOFFS}/{handoff_id}/{HANDOFF_NAME}", payload)
+    if contains_secret(prompt):
+        raise ContractError("paired handoff prompt contains a possible credential")
+    payload["prompt_sha256"] = prompt_digest(prompt)
+    return payload, prompt
 
 
 def _source_position(value: Dict[str, Any], boundary: int, label: str) -> None:
@@ -796,8 +804,15 @@ def _validate_payload_shape(root: Path, payload: Dict[str, Any], handoff_id: str
     if not isinstance(payload, dict):
         raise ContractError("handoff core must be an object")
     expected = {"schema_version", "kind", "handoff_id", "created_at", "project", "work_context", "source", "verified", "history", "pending", "memory_projection", "authorization"}
-    if set(payload) != expected or type(payload["schema_version"]) is not int or payload["schema_version"] != SCHEMA_VERSION or payload["kind"] != KIND:
+    version = payload.get("schema_version")
+    if type(version) is not int or version not in {12, SCHEMA_VERSION}:
         raise ContractError("handoff schema is unsupported")
+    if version == SCHEMA_VERSION:
+        expected.add("prompt_sha256")
+    if set(payload) != expected or payload["kind"] != KIND:
+        raise ContractError("handoff schema is unsupported")
+    if version == SCHEMA_VERSION and not re.fullmatch(r"[0-9a-f]{64}", _text(payload["prompt_sha256"], "prompt_sha256")):
+        raise ContractError("handoff prompt digest is invalid")
     if payload["handoff_id"] != handoff_id or not HANDOFF_ID.fullmatch(handoff_id):
         raise ContractError("handoff id does not match package path")
     _text(payload["created_at"], "created_at")
@@ -826,8 +841,12 @@ def _validate_payload_shape(root: Path, payload: Dict[str, Any], handoff_id: str
         ):
             raise ContractError("task continuity projection does not match task snapshot")
     source = payload["source"]
-    if not isinstance(source, dict) or set(source) != {"session_label", "git", "evidence", "rollout"}:
-        raise ContractError("handoff source is invalid")
+    source_fields = {"session_label", "git", "evidence", "rollout"}
+    if version == SCHEMA_VERSION:
+        source_fields.add("session_source")
+    _fields(source, source_fields, "handoff source")
+    if version == SCHEMA_VERSION:
+        _session_source(source)
     _text(source["session_label"], "source.session_label")
     git = _fields(source["git"], {"branch", "head", "worktree_state", "recent_commits"}, "source.git")
     for key in ("branch", "head"):
@@ -947,8 +966,7 @@ def _read_package_view(root: Path, handoff_id: str, directory: Path, kind: str, 
     version = identity.get("schema_version")
     if identity.get("handoff_id") != handoff_id or identity.get("kind") != KIND or not isinstance(identity.get("project"), dict) or identity["project"].get("name") != root.name:
         raise ContractError("historical package identity differs")
-    historical = version != SCHEMA_VERSION
-    if historical:
+    if version not in {12, SCHEMA_VERSION}:
         if version not in {4, 6, 8, 9, 11}:
             raise ContractError("historical schema is unknown; inspect original asset without admission")
         if event_index is not None or view not in {"core", "history", "prompt"}:
@@ -958,11 +976,23 @@ def _read_package_view(root: Path, handoff_id: str, directory: Path, kind: str, 
         return {"handoff_id": handoff_id, "view": view, "event_index": None, "offset": offset, "next_offset": min(offset + length, total), "total_chars": total, "complete": offset + length >= total, "text": text, "storage_kind": kind, "schema_version": version, "qualification": "historical_original_readonly", "admission_eligible": False}
     payload = load_json_file(core)
     validate(root, payload, handoff_id, core.with_name(HISTORY_NAME))
+    qualification = {} if version == SCHEMA_VERSION else {
+        "schema_version": version, "qualification": "historical_original_readonly", "admission_eligible": False,
+    }
     if view == "prompt" and event_index is None:
-        text, total = _text_page(directory / "session-handoff-prompt.md", offset, length)
-        if contains_secret(text):
-            raise ContractError("paired handoff prompt contains a possible credential")
-        return {"handoff_id": handoff_id, "view": view, "event_index": None, "offset": offset, "next_offset": min(offset + length, total), "total_chars": total, "complete": offset + length >= total, "text": text, "storage_kind": kind}
+        receipt = {}
+        if version == SCHEMA_VERSION:
+            prompt, digest = _bound_prompt(directory, payload)
+            total = len(prompt)
+            if offset > total:
+                raise ContractError("read offset exceeds view length")
+            text = prompt[offset:offset + length]
+            receipt["prompt_sha256"] = digest
+        else:
+            text, total = _text_page(directory / PROMPT_NAME, offset, length)
+            if contains_secret(text):
+                raise ContractError("paired handoff prompt contains a possible credential")
+        return {"handoff_id": handoff_id, "view": view, "event_index": None, "offset": offset, "next_offset": min(offset + length, total), "total_chars": total, "complete": offset + length >= total, "text": text, "storage_kind": kind, **qualification, **receipt}
     content = None
     if view == "core" and event_index is None:
         content = _json_view(payload)
@@ -976,7 +1006,7 @@ def _read_package_view(root: Path, handoff_id: str, directory: Path, kind: str, 
         raise ContractError("read offset exceeds view length")
     end = min(offset + length, total)
     text = content[offset:end] if content is not None else _history_page(core.with_name(HISTORY_NAME), offset, length)
-    return {"handoff_id": handoff_id, "view": view, "event_index": event_index, "offset": offset, "next_offset": end, "total_chars": total, "complete": end == total, "text": text, "storage_kind": kind}
+    return {"handoff_id": handoff_id, "view": view, "event_index": event_index, "offset": offset, "next_offset": end, "total_chars": total, "complete": end == total, "text": text, "storage_kind": kind, **qualification}
 
 
 def _validate_history_reading(root: Path, payload: Dict[str, Any], attestation: Dict[str, Any]) -> None:
@@ -1000,7 +1030,7 @@ def _validate_history_reading(root: Path, payload: Dict[str, Any], attestation: 
             raise ContractError("full history reading requires the entire history view")
 
 
-def _atomic_json(destination: Path, payload: Dict[str, Any], history_path: Path) -> None:
+def _atomic_json(destination: Path, payload: Dict[str, Any], history_path: Path, prompt: str) -> None:
     base = destination.parent.parent
     if base.is_symlink():
         raise ContractError("session-handoffs directory is unsafe")
@@ -1017,6 +1047,12 @@ def _atomic_json(destination: Path, payload: Dict[str, Any], history_path: Path)
         with history.open("rb") as handle:
             os.fsync(handle.fileno())
         _validate_history(history, payload["history"], payload["source"]["rollout"])
+        prompt_path = temporary / PROMPT_NAME
+        with prompt_path.open("wb") as handle:
+            handle.write(prompt.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(prompt_path, 0o600)
         with (temporary / HANDOFF_NAME).open("w", encoding="utf-8") as handle:
             handle.write(_json_view(payload))
             handle.flush()
@@ -1093,18 +1129,23 @@ def _core(root: Path, handoff_path: str, *, mutable: bool = False) -> tuple[str,
     return handoff_id, destination, payload
 
 
-def _read_paired_prompt(root: Path, handoff_path: str) -> None:
-    _, core = _destination(root, handoff_path=handoff_path)
-    _read_paired_prompt_directory(core.parent)
-
-
-def _read_paired_prompt_directory(directory: Path) -> None:
-    prompt = _regular_file(directory / "session-handoff-prompt.md", "paired handoff prompt")
+def _paired_prompt_text(directory: Path) -> str:
+    prompt = _regular_file(directory / PROMPT_NAME, "paired handoff prompt")
     try:
-        if contains_secret(prompt.read_text(encoding="utf-8")):
-            raise ContractError("paired handoff prompt contains a possible credential")
+        text = prompt.read_bytes().decode("utf-8")
     except (OSError, UnicodeError) as exc:
         raise ContractError("paired handoff prompt is unreadable") from exc
+    if contains_secret(text):
+        raise ContractError("paired handoff prompt contains a possible credential")
+    return text
+
+
+def _bound_prompt(directory: Path, payload: dict[str, Any]) -> tuple[str, str]:
+    text = _paired_prompt_text(directory)
+    digest = prompt_digest(text)
+    if digest != payload["prompt_sha256"]:
+        raise ContractError("paired handoff prompt does not match the package digest")
+    return text, digest
 
 
 def _event_shape(event: Any, handoff_id: str) -> Dict[str, Any]:
@@ -1238,6 +1279,16 @@ def _prepared_mode(events: list[Dict[str, Any]]) -> str:
     if mode is None:
         raise ContractError("handoff lifecycle mode is unavailable")
     return _text(mode, "recorded lifecycle mode")
+
+
+def _bound_prepare(events: _ReceiptEvents, payload: dict[str, Any]) -> dict[str, Any]:
+    prepare = next((event for event in events if event["event_type"] == "prepare"), None)
+    if prepare is None:
+        raise ContractError("handoff lifecycle is not prepared")
+    refs = {"source=" + payload["source"]["session_source"], "prompt_sha256=" + payload["prompt_sha256"]}
+    if not refs.issubset(prepare["evidence_refs"]):
+        raise ContractError("package source or prompt digest differs from the prepare receipt")
+    return prepare
 
 
 def _reconciled_admit_target(events: list[Dict[str, Any]]) -> Optional[str]:
@@ -1460,11 +1511,15 @@ def _ownership_task(payload: dict[str, Any]) -> tuple[str, str]:
     return task_id, task_path
 
 
-def _direct_session_id(root: Path) -> str:
-    source = _task_current(root).get("session_source")
-    if not isinstance(source, str) or not source.startswith("session:"):
+def _session_source(current: dict[str, Any]) -> str:
+    source = current.get("session_source")
+    if not isinstance(source, str) or not TARGET_SOURCE_RE.fullmatch(source):
         raise ContractError("Trellis did not expose a direct session identity")
-    return safe_id(source.removeprefix("session:"), "direct session id")
+    return source
+
+
+def _direct_session_id(root: Path) -> str:
+    return safe_id(_session_source(_task_current(root)).removeprefix("session:"), "direct session id")
 
 
 def _ownership_call(
@@ -1571,6 +1626,8 @@ def ownership_reconcile(root: Path, handoff_path: str, *, explicit: bool, expect
     ):
         raise ContractError("native ownership is not this package's expected sealed or ready generation")
     source_session = safe_id(native.get("source_session_id"), "native source session")
+    if "session:" + source_session != payload["source"]["session_source"]:
+        raise ContractError("native ownership belongs to a different captured source session")
     if (
         captured is None or native.get("continuity_digest") != captured
         or native.get("current_continuity_digest") != captured
@@ -1625,10 +1682,12 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
         raise ContractError("expected ownership generation is required")
     _integer(generation, "expected ownership generation")
     if operation == "quiesce":
-        current = _task_current(root).get("current_task")
+        snapshot = _task_current(root)
+        current = snapshot.get("current_task")
         if not isinstance(current, dict) or current.get("id") != task_id or current.get("dir") != task_path:
             raise ContractError("source task is not the direct current task")
-        _direct_session_id(root)
+        if _session_source(snapshot) != payload["source"]["session_source"]:
+            raise ContractError("ownership quiesce must run in the captured source session")
     if operation == "retire":
         events = _read_events(_lifecycle_path(root, handoff_id), handoff_id)
         _ownership_gate(root, _prepared_mode(events), _state(events), archive_observation or "not_required")
@@ -1753,11 +1812,14 @@ def _lifecycle_result(operation: str, handoff_id: str, result: dict[str, Any]) -
 def lifecycle_prepare(root: Path, handoff_path: str, mode: str) -> tuple[str, dict[str, Any]]:
     handoff_id, _, payload = _core(root, handoff_path, mutable=True)
     selected_mode = lifecycle_mode(mode)
+    source = _session_source(_task_current(root))
+    if source != payload["source"]["session_source"]:
+        raise ContractError("handoff prepare must run in the captured source session")
     observation = _continuity_observation(root, payload["work_context"]["task"])
     return handoff_id, _append_event(
         root, handoff_id, "prepare",
         {"source": "prepared", "target": "not_admitted", "retention": "none"},
-        ["mode=" + selected_mode, "source=session:" + _direct_session_id(root)],
+        ["mode=" + selected_mode, "source=" + source, "prompt_sha256=" + payload["prompt_sha256"]],
         cr_observation=observation,
     )
 
@@ -1765,65 +1827,68 @@ def lifecycle_prepare(root: Path, handoff_path: str, mode: str) -> tuple[str, di
 def lifecycle_seal(root: Path, handoff_path: str, *, explicit: bool) -> tuple[str, dict[str, Any]]:
     if not explicit:
         raise ContractError("taskless seal requires --explicit-user-request")
-    handoff_id, _, payload = _core(root, handoff_path, mutable=True)
-    _read_paired_prompt(root, handoff_path)
+    handoff_id, core, payload = _core(root, handoff_path, mutable=True)
+    _bound_prompt(core.parent, payload)
     if payload["work_context"]["task"] is not None:
         raise ContractError("task-bearing handoff must use native ownership seal")
     current = _task_current(root)
     if current["current_task"] is not None or current.get("source") != "none":
         raise ContractError("taskless seal requires an unambiguous taskless current session")
     events = _read_events(_lifecycle_path(root, handoff_id), handoff_id)
-    prepare = next((event for event in events if event["event_type"] == "prepare"), None)
-    source = "source=session:" + _direct_session_id(root)
-    if prepare is None or source not in prepare["evidence_refs"]:
+    source = _session_source(current)
+    if source != payload["source"]["session_source"]:
         raise ContractError("taskless seal must run in the prepared source session")
+    _bound_prepare(events, payload)
     state = _state(events)
-    return handoff_id, _append_event(root, handoff_id, "boundary_sealed", {**state, "source": "boundary_sealed"}, ["taskless_seal=" + handoff_id, source])
+    return handoff_id, _append_event(root, handoff_id, "boundary_sealed", {**state, "source": "boundary_sealed"}, ["taskless_seal=" + handoff_id, "source=" + source])
 
 
 def lifecycle_finalize(root: Path, handoff_path: str, observation_path: str) -> tuple[str, dict[str, Any]]:
-    observation = validate_observation(load_json_file(_project_file(root, observation_path, "observation path")))
+    observation = load_json_file(_project_file(root, observation_path, "observation path"))
     return lifecycle_finalize_observation(root, handoff_path, observation, "observation=" + observation_path)
 
 
 def lifecycle_finalize_observation(root: Path, handoff_path: str, observation: dict[str, Any], evidence_ref: str) -> tuple[str, dict[str, Any]]:
-    handoff_id, _, payload = _core(root, handoff_path, mutable=True)
-    _read_paired_prompt(root, handoff_path)
+    handoff_id, core, payload = _core(root, handoff_path, mutable=True)
+    _bound_prompt(core.parent, payload)
     events = _read_events(_lifecycle_path(root, handoff_id), handoff_id)
-    if not events:
-        raise ContractError("handoff lifecycle is not prepared")
+    _bound_prepare(events, payload)
     lifecycle_mode(_prepared_mode(events))
     observation = validate_observation(observation)
+    state = _state(events)
+    source = payload["source"]["session_source"]
+    observed_source = observation["source_session"]
+    if (observed_source["status"] == "verified" or observed_source["identity"] is not None) and observed_source["identity"] != source:
+        raise ContractError("handoff observation belongs to a different source session")
+    if observation["boundary"]["status"] == "sealed" and state["source"] != "boundary_sealed":
+        raise ContractError("observation cannot seal this package; use the source or native ownership seal")
     status = "pending"
     if observation["availability"] == "unsupported":
         status = "unsupported"
     elif observation["availability"] == "unavailable":
         status = "unavailable"
-    elif observation["boundary"]["status"] == "sealed":
+    if state["source"] == "boundary_sealed":
         status = "boundary_sealed"
-    if status == "pending" and _state(events)["source"] == "boundary_sealed":
-        status = _state(events)["source"]
-    result = _append_event(root, handoff_id, "finalize", {"source": status, "target": _state(events)["target"], "retention": _state(events)["retention"]}, [evidence_ref])
+    result = _append_event(root, handoff_id, "finalize", {**state, "source": status}, [evidence_ref])
     return handoff_id, result
 
 
 def lifecycle_admit(root: Path, handoff_path: str, attestation_path: str) -> tuple[str, dict[str, Any]]:
-    handoff_id, _, payload = _core(root, handoff_path, mutable=True)
-    _read_paired_prompt(root, handoff_path)
+    handoff_id, core, payload = _core(root, handoff_path, mutable=True)
+    _, prompt_sha256 = _bound_prompt(core.parent, payload)
     attestation = validate_attestation(load_json_file(_project_file(root, attestation_path, "attestation path")))
+    if attestation["prompt_read"] and attestation.get("prompt_sha256") != prompt_sha256:
+        raise ContractError("admission requires the prompt_sha256 returned by this package's prompt view")
     _validate_history_reading(root, payload, attestation)
     rollout_session = payload["source"]["rollout"].get("session_id")
-    if rollout_session is not None and attestation["target_source"] == "session:" + rollout_session:
+    if attestation["target_source"] in {payload["source"]["session_source"], "session:" + (rollout_session or "")}:
         raise ContractError("target source cannot reuse the handoff source session id")
     current = _task_current(root)
     if current.get("session_source") != attestation["target_source"]:
         raise ContractError("target source is not the current direct session source")
     events = _read_events(_lifecycle_path(root, handoff_id), handoff_id)
     current_state = _state(events)
-    if not events:
-        raise ContractError("handoff lifecycle is not prepared")
-    if any("source=" + attestation["target_source"] in event["evidence_refs"] for event in events if event["event_type"] == "prepare"):
-        raise ContractError("target source cannot reuse the prepared source session id")
+    _bound_prepare(events, payload)
     target_source = attestation["target_source"]
     steps = _attestation_steps(attestation)
     attempt_target = _consumption_attempt_target(events)
@@ -1838,7 +1903,8 @@ def lifecycle_admit(root: Path, handoff_path: str, attestation_path: str) -> tup
     result = _append_event(
         root, handoff_id, "admit",
         {"source": current_state["source"], "target": "reconciled", "retention": "archive_eligible"},
-        ["target=" + target_source, "steps=" + ",".join(steps), "history_read=" + attestation["history_read"],
+        ["target=" + target_source, "steps=" + ",".join(steps), "prompt_sha256=" + prompt_sha256,
+         "history_read=" + attestation["history_read"],
          "history_refs=" + json.dumps(attestation["history_refs"], ensure_ascii=True, sort_keys=True, separators=(",", ":"))],
     )
     return handoff_id, result
@@ -1866,8 +1932,10 @@ def inspect_handoff(root: Path, handoff_path: str) -> dict:
             raise ContractError("historical project association differs")
         version = identity.get("schema_version")
         current = type(version) is int and version == SCHEMA_VERSION
-        if current:
-            validate(root, load_json_file(core), identifier, directory / HISTORY_NAME)
+        validated_schema = type(version) is int and version in {12, SCHEMA_VERSION}
+        if validated_schema:
+            payload = load_json_file(core)
+            validate(root, payload, identifier, directory / HISTORY_NAME)
         elif type(version) is not int or version not in {4, 6, 8, 9, 11}:
             raise ContractError("historical schema is unknown")
         receipt = directory / storage.LIFECYCLE
@@ -1884,12 +1952,12 @@ def inspect_handoff(root: Path, handoff_path: str) -> dict:
             if events:
                 state = _state(events)
                 historical = {"status": "recorded", "state": state}
-                if current and (state["source"] != "boundary_sealed" or state["target"] != "reconciled" or state["retention"] not in {"archive_eligible", "archived", "retained", "restored", "reopened", "purged"}):
+                if validated_schema and (state["source"] != "boundary_sealed" or state["target"] != "reconciled" or state["retention"] not in {"archive_eligible", "archived", "retained", "restored", "reopened", "purged"}):
                     blockers.append("Current handoff has incomplete boundary/consumption")
-            elif current:
+            elif validated_schema:
                 blockers.append("Current handoff has no committed lifecycle evidence")
         except ContractError:
-            if current:
+            if validated_schema:
                 raise
             historical = {"status": "historical_original_uninterpreted"}
         try:
@@ -1899,10 +1967,12 @@ def inspect_handoff(root: Path, handoff_path: str) -> dict:
         except ContractError as exc:
             observation = {"status": "unknown", "reason": str(exc)}
             blockers.append("Cannot verify current task ownership/recovery dependencies")
-        if current and not (directory / "session-handoff-prompt.md").is_file():
+        if validated_schema and not (directory / PROMPT_NAME).is_file():
             blockers.append("Current handoff paired prompt is missing")
         elif current:
-            _read_paired_prompt_directory(directory)
+            _bound_prompt(directory, payload)
+        elif validated_schema:
+            _paired_prompt_text(directory)
         return {
             "handoff_id": identifier, "storage_integrity": {"status": "verified", "kind": kind, "schema_version": version, "level": "current_schema" if current else "original_bytes_and_identity_projection"},
             "historical_lifecycle": historical,
@@ -2275,6 +2345,10 @@ def lifecycle_status(root: Path, handoff_path: str) -> dict[str, Any]:
     events = _read_events(path, handoff_id)
     state = _state(events)
     mode = _prepared_mode(events)
+    if payload["schema_version"] != SCHEMA_VERSION:
+        return {"status": "pending", "handoff_id": handoff_id, "mode": mode, "state": state,
+                "reason": "Legacy package is read-only; use a new handoff for admission"}
+    prepare = _bound_prepare(events, payload)
     source_ready = _source_ready(mode, state) and (payload is None or _source_task_ready(payload, events))
     ownership: Optional[dict[str, Any]] = None
     if payload is not None and payload["work_context"]["task"] is not None:
@@ -2293,12 +2367,13 @@ def lifecycle_status(root: Path, handoff_path: str) -> dict[str, Any]:
                 or ownership.get("continuity_digest") == task["continuity"]["source_digest"]
             )
         )
-    prepare = next((event for event in events if event["event_type"] == "prepare"), None)
     cr_observation = {
         key: prepare[key]
         for key in ("cr_status", "cr_source_digest", "cr_observed_at", "cr_observation_state")
-        if prepare is not None and key in prepare
+        if key in prepare
     }
+    if source_ready:
+        _bound_prompt(destination.parent, payload)
     return {
         "status": "ready" if source_ready else "pending", "handoff_id": handoff_id,
         "mode": mode, "state": state, **cr_observation,
@@ -2440,9 +2515,9 @@ def main() -> int:
             raise ContractError("handoff package already exists: %s" % handoff_id)
         with tempfile.TemporaryDirectory(prefix="pennix-handoff-write-") as temporary:
             history = Path(temporary) / HISTORY_NAME
-            payload = build(root, request, handoff_id, history)
+            payload, prompt = build(root, request, handoff_id, history)
             validate(root, payload, handoff_id, history)
-            _atomic_json(destination, payload, history)
+            _atomic_json(destination, payload, history, prompt)
         emit("write", "ready", handoff_id=handoff_id, handoff_path=destination.relative_to(root).as_posix())
         return 0
     except (ContractError, OSError, UnicodeError, RecursionError, MemoryError, sqlite3.Error, subprocess.SubprocessError) as exc:

@@ -119,14 +119,19 @@ def main():
     assert len(pages) == 2 and min(pages[0].size) > 500
     slide_pdf = convert(powerpoint, "pdf", directory / "slides", "pptx")
     assert len(convert_from_path(slide_pdf, dpi=60)) == 2
-    font = run(["fc-match", "-f", "%{file}", "Noto Sans CJK SC"]).strip()
+    family, font, index = run([
+        "fc-match", "-f", "%{family[0]}\t%{file}\t%{index}", "Noto Sans CJK SC",
+    ]).split("\t")
+    assert family == "Noto Sans CJK SC", f"expected the SC face, got {family}"
     image = Image.new("RGB", (1800, 500), "white")
-    ImageDraw.Draw(image).text((80, 120), "文档阅读测试 OCR 123", fill="black", font=ImageFont.truetype(font, 88))
+    fixture_text = "文档阅读测试 OCR 123"
+    ImageDraw.Draw(image).text((80, 120), fixture_text, fill="black", font=ImageFont.truetype(font, 88, index=int(index)))
     scan = directory / "scan.pdf"
     image.save(scan, "PDF", resolution=180)
     assert not (PdfReader(scan).pages[0].extract_text() or "").strip()
-    ocr = pytesseract.image_to_string(convert_from_path(scan, dpi=180)[0], lang="chi_sim+eng")
-    assert "文档" in "".join(ocr.split()) and "123" in ocr, ocr
+    # The English-first model order recognizes this bilingual fixture, not every scan.
+    ocr = pytesseract.image_to_string(convert_from_path(scan, dpi=180)[0], lang="eng+chi_sim")
+    assert "".join(ocr.split()) == "".join(fixture_text.split()), ocr
     for source, legacy, modern, skill in ((word, "doc:MS Word 97", "docx", "docx"),
                                            (powerpoint, "ppt:MS PowerPoint 97", "pptx", "pptx"),
                                            (excel, "xls:MS Excel 97", "xlsx", "xlsx")):

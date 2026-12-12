@@ -24,7 +24,6 @@ class RetentionTests(unittest.TestCase):
         self.relative = self.fixture.handoff_path_from(result.stdout)
         self.core = self.root / self.relative
         self.identifier = self.core.parent.name
-        self.core.with_name("session-handoff-prompt.md").write_text("完整提示😀\r\n", newline="")
         handoff.lifecycle_prepare(self.root, self.relative, "core_only")
         handoff.lifecycle_seal(self.root, self.relative, explicit=True)
         handoff._append_event(self.root, self.identifier, "admit", {"source": "boundary_sealed", "target": "reconciled", "retention": "archive_eligible"}, ["target=session:target"])
@@ -44,7 +43,7 @@ class RetentionTests(unittest.TestCase):
         self.assertFalse(storage.zip_path(self.root, self.identifier).exists())
         prompt = self.core.with_name("session-handoff-prompt.md")
         prompt.write_bytes(prompt.read_bytes() + b"changed\n")
-        with self.assertRaisesRegex(handoff.ContractError, "preview changed"):
+        with self.assertRaisesRegex(handoff.ContractError, "does not match the package digest"):
             handoff.lifecycle_retention(self.root, "archive", self.relative, self.identifier, first["digest"])
         prompt.write_bytes(self.originals[prompt.name])
         self.execute("archive")

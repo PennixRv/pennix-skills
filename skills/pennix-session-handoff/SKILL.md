@@ -39,7 +39,7 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
 }
 ```
 
-`session_id` 是可选的宿主会话标识，只记录为 rollout 元数据，不参与目标身份核验。
+`rollout.session_id` 是可选的宿主会话标识。它不能作为当前 Trellis 身份的依据，也不能冒充目标。程序另从原生 `task.py current` 捕获源 `session_source`，供 `prepare` 和源侧封边比对。
 
 `semantic_capsule` 必须非空，由源代理根据当前事实写明重要决策、用户修正、否定或撤销，以及未完成工作和风险。程序只校验结构，不证明摘要完整；源代理必须核对其语义，不能让目标通过穷尽历史重新推导当前合同。
 
@@ -56,11 +56,12 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
   write --request <request.json> --explicit-user-request
 ```
 
-`write` 只输出一个包 ID 和 JSON 路径。它使用固定 UTC 格式 `YYYYMMDDTHHMMSSffffffZ`，在以下路径下写入唯一的配对包：
+`write` 输出包 ID 和 JSON 路径。它使用固定 UTC 格式 `YYYYMMDDTHHMMSSffffffZ`，一次发布同目录的三份内容：
 
 ```text
 .trellis/session-handoffs/<handoff-id>/session-handoff.json
 .trellis/session-handoffs/<handoff-id>/session-handoff-history.jsonl
+.trellis/session-handoffs/<handoff-id>/session-handoff-prompt.md
 ```
 
 时间戳目录冲突时失败，不覆盖旧包。它记录任务快照、Git 历史、请求的证据路径以及 rollout 覆盖范围或候选投影；不上传 rollout 内容，也不调用外部模型。
@@ -72,9 +73,9 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
   --project-root . validate --handoff .trellis/session-handoffs/<handoff-id>/session-handoff.json
 ```
 
-`validate` 返回 `ready` 只证明 core/history 结构与绑定有效。生命周期就绪还要求观察到源边界；接纳另行核验配对 prompt，包含任务的包还要求原生 Trellis quiesce、seal 收据及已完成 retire 的当前归属状态。仅有 sealed 包仍为 pending，不能代替源会话转出。目标必须协调当前任务、Git、证据和 rollout；目标 attestation 不能绕过源门禁。本 Skill 不直接改变任务状态、不控制工作节点，也不复制凭据、缓存或运行台账。
+`validate` 返回 `ready` 只证明 core/history 结构和绑定有效。生命周期 `status` 还要求源边界与配对 prompt 均通过核验；包含任务的包须有原生 Trellis 归属证据，并完成 `retire`。仅有原生 `sealed` 仍为 `pending`，不能代替源会话转出。目标必须协调当前任务、Git、证据和 rollout；目标 attestation 不能绕过源门禁。
 
-新包使用 schema 12，`validate`、`prepare`、`admit` 和归属变更继续严格检查该合同。`read` 和 `inspect` 可以只读访问受支持的旧原始格式，不把它们转换为当前 schema 或恢复接管资格；未知格式保留并报告限制。继续正式交接仍须从当前事实创建新包。
+新包使用 schema 13，在 core 中固定源 `session_source` 和配对 prompt 的 `prompt_sha256`。旧 schema 12 仍可验证 core/history、只读审阅原文和保留既有收据，但没有资格新增接纳或变更归属。`read` 和 `inspect` 继续只读支持更早的已知格式，不转换原文或恢复接管资格。无法证明来源或配对内容时，不补写旧凭据；需要正式交接时从正确的源会话创建新包。
 
 ## 必读核心与历史阅读
 
@@ -86,7 +87,7 @@ python3 "$PENNIX_HANDOFF" --project-root . read --handoff <core.json> --view his
 python3 "$PENNIX_HANDOFF" --project-root . read --handoff <core.json> --view prompt --offset 0 --length 4096
 ```
 
-核心视图包含所有非历史字段及历史统计、引用。必须从 `offset=0` 开始，按返回的 `next_offset` 逐页读取，直到 `complete=true`，再完整阅读配对 prompt。`offset`、`next_offset` 和 `total_chars` 按 Unicode 字符计数；依次拼接每页 `text` 可恢复完整视图。宿主输出若截断、页缺失或读取中断，不能声明已完整阅读；减小 `length` 后补读缺失范围。接口只读，不自动记录消费或推进任务。
+核心和 prompt 视图分别从 `offset=0` 开始，沿 `next_offset` 读到 `complete=true`。偏移按 Unicode 字符计数。每页 prompt 回执含 `prompt_sha256`；所有页须返回同一值，完整阅读后才将该值和 `prompt_read: true` 一同填入 attestation。不能从 core 拷贝摘要替代实际阅读。输出截断或缺页时减小 `length` 并补读，包或摘要变化则停止核验。接口只读，不自动记录消费或推进任务。
 
 历史视图指定 `event_index` 时返回一条完整候选的确定性 JSON，不指定时返回规范历史 JSONL。事实冲突、关键反转或用户要求追溯依据时，按需阅读相应历史；程序完成结构校验不能算代理读过历史。保留现有公开消息投影和规范化，不裁掉长消息或较早事件；已识别秘密按值或敏感区间脱敏，其他上下文保留。
 
@@ -98,6 +99,7 @@ python3 "$PENNIX_HANDOFF" --project-root . read --handoff <core.json> --view pro
 {
   "target_source": "session:<当前直接会话标识>",
   "core_view_read": true, "prompt_read": true,
+  "prompt_sha256": "<prompt 读取回执中的 64 位十六进制摘要>",
   "trellis_started": true, "facts_reconciled": true,
   "history_read": "none", "history_refs": [],
   "action_authorized": false, "task_disposition": "incomplete",
@@ -137,15 +139,15 @@ python3 "$PENNIX_HANDOFF" --project-root . finalize --handoff <core.json> --obse
 python3 "$PENNIX_HANDOFF" --project-root . admit --handoff <core.json> --attestation <project-relative-attestation.json>
 ```
 
-`PENNIX_HANDOFF` 是上文已设置的现有辅助程序路径。`prepare` 固定本地 `core_only` 模式和直接源会话。`finalize` 记录本地边界观察；追加收据只保留非秘密本地证据引用。
+`prepare` 要求当前直接源会话与 core 一致，并固定本地 `core_only` 模式。`finalize` 可追加诊断观察；报告已验证的源身份时，`source_session.identity` 必须使用同一 `session:<source-key>`。外部观察不能建立源边界，`boundary.status="sealed"` 不能代替 `seal` 或原生归属封边。
 
 源侧唯一顺序是：
 
 ```text
-write -> validate -> render -> prepare(core_only)
+write -> validate -> prepare(core_only)
       -> 有任务：归属 quiesce -> 归属 seal -> 归属 retire
       -> 无任务：seal --explicit-user-request
-      -> 按需 finalize 本地观察 -> status=ready -> 最终渲染 prompt
+      -> 按需 finalize 本地观察 -> status=ready -> 生成可复制的新会话入口
 ```
 
 独立的 `seal` 仅用于无任务的已捕获边界；它要求同一规范源会话、配对 prompt，以及当前无任务、无陈旧指针、无错误或歧义的原生结果。它不创建任务，也不绕过任务归属。会话身份来自 Trellis 独立的 `session_source`，不是任务指针的 `source`。
@@ -175,7 +177,7 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 目标会话中“关闭交接”只表示在继续工作前用当前 Trellis 事实协调捕获任务：
 
 1. 核验精确包，并在收据不是 `ready` 时停止。
-2. 在处理 pending next action 前逐页完整读取核心视图和 `session-handoff-prompt.md`，历史按需阅读。
+2. 通过 `read --view core` 和 `read --view prompt` 分别完整阅读，保留提示词的读取摘要，历史按需阅读。
 3. 按 `$trellis-start` 补齐缺失上下文，将捕获任务、Git、证据和待处理动作与当前事实比较。用 `action_authorized=false` 和真实的阅读范围记录累计 `admit` 进度；只有完整核心与 prompt 阅读、上下文初始化和协调序列才算消费。
 4. 已经处于 completed／cancelled 的任务只核验当前事实，不重复关闭。仍非终态的任务，即使材料看似完成，也不由接纳授予关闭权；只有另有明确关闭授权、当前归属及原生收尾审查通过时，才独立执行 complete／cancel。接纳阶段停在用户约定位置。`$trellis-finish-work` 仅记录进展。
 5. 如果任务未完成、已变化或被阻塞，不从快照关闭；记录当前处置，并且只有适合继续时使用 `$trellis-continue`。
@@ -187,7 +189,7 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 
 ## 任务归属转移
 
-包含任务时先渲染 prompt，再按以下顺序推进包生命周期和 Trellis 任务归属。适配器只调用项目原生 `.trellis/scripts/task.py continuity` 与 `task.py transfer`，不直接修改任务指针：
+包含任务时，先写入并准备带配对 prompt 的包，再按以下顺序推进 Trellis 任务归属。适配器只调用项目原生 `.trellis/scripts/task.py continuity` 与 `task.py transfer`，不直接修改任务指针：
 
 包内任务路径保留捕获时的原文。若该路径已随目录治理移动，适配器将原完整目录名交给 Trellis 原生名称解析；Trellis 仍须唯一定位，并核验任务 ID、包绑定、代次、直接身份和路线。原路径仍存在时保持精确路径查询；歧义、身份不符或缺失记录继续拒绝，不建立旧路径别名，不改写交接包或运行记录。
 
@@ -259,7 +261,7 @@ python3 "$PENNIX_HANDOFF" --project-root . ownership quiesce --handoff <新core.
 
 Trellis 的只读 `continuity show` 用于记录 CR 观察状态和当前投影摘要；适配器不调用 `continuity capture`。首次 `prepare` 收据保留 `cr_status`、`cr_source_digest`、`cr_observed_at` 和 `cr_observation_state`。CR 缺失、过期、被拒绝读取或 CLI 不可用都按实际状态记录，不改变包自身的结构核验结果。任务归属仍由 Trellis 在 `quiesce` 时重新计算当前投影并建立围栏；CR 无法提供投影摘要时，只有 Trellis 能独立计算当前投影才可继续该操作。包状态 `ready` 不代表 CR 新鲜、任务可继续或用户已授权。
 
-需要新会话入口 prompt 时，在精确 `validate` 返回 `ready` 后执行一次：
+确认 `validate` 和 `status` 均返回 `ready` 后，生成可复制的新会话入口：
 
 ```bash
 python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-session-handoff/scripts/render_handoff_prompt.py" \
@@ -267,6 +269,6 @@ python3 "${PENNIX_SKILLS_ROOT:-$HOME/.agents/skills/pennix-skills}/pennix-sessio
   --handoff .trellis/session-handoffs/<handoff-id>/session-handoff.json
 ```
 
-渲染器以原子方式创建同一时间戳目录下的 `session-handoff-prompt.md`。首次渲染只是源侧准备；源侧仍需执行 `prepare`、必要的归属 `quiesce/seal`、`finalize` 和适用的 `retire`。确认 `status --handoff <core.json>` 返回 `ready` 后可幂等重跑渲染器，并将其标准输出原样作为最终交付，让用户直接复制 `text` 块到新会话。不要在最终块后追加摘要、核验说明或命令。
+渲染器只读核验 `write` 发布的 `session-handoff-prompt.md`，不生成替代文件。将标准输出原样作为最终交付，让用户直接复制 `text` 块到新会话。不要在最终块后追加摘要、核验说明或命令。
 
 生成的 prompt 指导新会话再次核验，使用正常 `$trellis-start`，协调捕获任务，并依据当前事实选择交付审查或 `$trellis-continue`；`$trellis-finish-work` 记录进展。任务和 next action 只是导航提示，不能覆盖当前用户指令、Trellis 事实、Issue 状态或 Git 状态。ready-only prompt 渲染完成后停止；不要运行 complete、cancel 或其他会使收据失效的变更。后续会话必须先完成自身核验和正常 Trellis 启动检查。首次接管在协调后停止，不自动执行 pending action。
