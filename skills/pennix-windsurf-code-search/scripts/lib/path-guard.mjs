@@ -607,7 +607,7 @@ export class PathGuard {
     };
   }
 
-  async #readStableFile(value, file, budget) {
+  async #readStableFile(value, file, budget, batchReads) {
     let handle;
     let before;
     let after;
@@ -626,7 +626,10 @@ export class PathGuard {
         budget.markTruncated("candidate_changed");
         return null;
       }
-      content = await handle.readFile({ signal: budget.signal });
+      const cached = batchReads?.get(file.relativePath);
+      content = cached && sameFileVersion(cached.version, before)
+        ? cached.content
+        : await handle.readFile({ signal: budget.signal });
       after = await handle.stat({ bigint: true });
     } catch (error) {
       if (error?.code === "FC_OUTPUT_LIMIT") throw error;
@@ -665,10 +668,11 @@ export class PathGuard {
       this.readVersions.set(budget, versions);
     }
     versions.set(file.relativePath, before);
+    batchReads?.set(file.relativePath, { content, version: before });
     return { content, relativePath: current.relativePath };
   }
 
-  async readText(value, startLine = 1, endLine = 80, budget) {
+  async readText(value, startLine = 1, endLine = 80, budget, batchReads) {
     const file = await this.resolveExistingAsync(value, { kind: "file" });
     if (!budget.tryConsume("files", 1, "file_limit")) {
       return typedResult("truncated", { output: "(file budget exhausted)" }, budget, {
@@ -676,7 +680,7 @@ export class PathGuard {
       }, "file_limit");
     }
     if (file.stats.size > MAX_FILE_BYTES) throw pathError("FC_OUTPUT_LIMIT");
-    const read = await this.#readStableFile(value, file, budget);
+    const read = await this.#readStableFile(value, file, budget, batchReads);
     if (!read) {
       return typedResult("truncated", { output: "(file changed)" }, budget, null, "candidate_changed");
     }

@@ -370,8 +370,8 @@ export class ToolExecutor {
     ));
   }
 
-  async readfile(file, startLine = 1, endLine = 80) {
-    const result = this.remember(await this.guard.readText(file, startLine, endLine, this.budget));
+  async readfile(file, startLine = 1, endLine = 80, batchReads) {
+    const result = this.remember(await this.guard.readText(file, startLine, endLine, this.budget, batchReads));
     if (result.read_range) {
       const relativePath = this.guard.normalizeVirtualPath(file);
       const ranges = this.readEvidence.get(relativePath) || [];
@@ -495,13 +495,13 @@ export class ToolExecutor {
     return this.remember(await this.guard.glob(value, pattern, typeFilter, this.budget));
   }
 
-  async execCommand(command) {
+  async execCommand(command, batchReads) {
     if (!command || typeof command !== "object") throw new FastContextError("FC_PROTOCOL_INVALID");
     switch (command.type) {
       case "rg":
         return this.rg(command.pattern, command.path);
       case "readfile":
-        return this.readfile(command.file, command.start_line, command.end_line);
+        return this.readfile(command.file, command.start_line, command.end_line, batchReads);
       case "tree":
         return this.tree(command.path, command.levels);
       case "ls":
@@ -522,10 +522,11 @@ export class ToolExecutor {
     if (!keys.length) throw new FastContextError("FC_PROTOCOL_INVALID");
 
     const rendered = [];
+    const batchReads = new Map();
     for (const key of keys) {
       let result;
       try {
-        result = await this.execCommand(args[key]);
+        result = await this.execCommand(args[key], batchReads);
       } catch (error) {
         if (this.budget.signal.aborted || error?.code === "FC_REMOTE_UNAVAILABLE") {
           throw new FastContextError("FC_REMOTE_UNAVAILABLE");

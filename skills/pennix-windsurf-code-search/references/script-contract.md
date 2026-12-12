@@ -22,7 +22,7 @@ CLI 只接受一个 `--project <directory>` 和一个 `--query <text>`。它还�
 {"status":"truncated","search_terms":["import"],"candidates":[{"path":"src/import.mjs","start_line":12,"end_line":20,"reason":"local_range_validated"}],"truncated":true,"projection":{"remote_candidates":2,"accepted_candidates":1,"recovered_candidates":0,"rejected_candidates":1,"unprocessed_candidates":0,"rejection_reasons":["remote_candidate_range_rejected"]},"coverage":{"visited":{"entries":4096,"directories":128,"files":2048,"matches":37,"outputBytes":18320},"continuation":{"pending_directories":3,"next_path":"/codebase/src/remaining"},"reasons":["file_limit","remote_candidate_projection_rejected"]}}
 ```
 
-`status: "complete"` 表示限定范围的本地枚举中所有经过 PathGuard 批准的路径都已消费。它不包含被 deny 的路径，也不声称覆盖不受限制的整个仓库或已经达到语义正确。`status: "truncated"` 表示一个或多个固定资源限制、本地工具失败、候选结果限制或本地投影拒绝了远程候选，导致结果不完整。旧的 `truncated` 布尔值与 `status` 保持一致。`coverage.visited` 是整个调用共享的计数；`coverage.reasons` 只包含固定客户端标识符；`coverage.continuation` 在可用时标识最后一个有界前沿。
+`status: "complete"` 表示限定范围的本地枚举中所有经过 PathGuard 批准的路径都已消费。它不包含被 deny 的路径，也不声称覆盖不受限制的整个仓库或已经达到语义正确。即使候选为空也不能据此排除目标；未执行或失败的搜索不返回成功的空候选。`status: "truncated"` 表示一个或多个固定资源限制、本地工具失败、候选结果限制或本地投影拒绝了远程候选，导致结果不完整。旧的 `truncated` 布尔值与 `status` 保持一致。`coverage.visited` 是整个调用共享的计数；`coverage.reasons` 只包含固定客户端标识符；`coverage.continuation` 在可用时标识最后一个有界前沿。
 
 `projection` 只包含计数。`remote_candidates` 是远程候选范围的数量（一个 `<file>` 可能包含多个 `<range>`）；`accepted_candidates` 是通过本地 PathGuard 和范围核验的数量；`recovered_candidates` 对于从本次调用中成功执行的本地证据恢复、再经本地核验的首个非测试实现范围只能是 0 或 1。先使用第一个 implementation `readfile`；只有没有读取或接受实现文件时，才最多检查 4 个已接受的本地测试和 12 个 `./` 或 `../` import 说明符，以解析一个受保护实现。标准 `.js`、`.jsx`、`.mjs` 和 `.cjs` 说明符可以映射到 TypeScript 源扩展名；包导入、绝对路径、越出根目录的路径、缺失路径和响应散文永远不是候选。之后才可以考虑最强的有界 `rg` 路径。
 

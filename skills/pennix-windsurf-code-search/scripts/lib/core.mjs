@@ -1144,26 +1144,21 @@ export async function search({
     let answerFormatRetries = 0;
     let sessionRefreshes = 0;
     const requestWithRetry = async (requestDefinitions, turn, finalTurn) => {
-      const performRequest = () => {
-        const request = buildRequest(apiKey, jwt, messages, requestDefinitions);
-        if (request.length > MAX_REQUEST_BYTES) throw new FastContextError("FC_OUTPUT_LIMIT");
-        return requestToolCall(
-          request,
-          fetchImpl,
-          budget,
-          (event) => notifyProtocol(onProtocolEvent, {
-            ...event,
-            turn,
-            final_turn: finalTurn,
-          }),
-          waitImpl,
-        );
-      };
       while (true) {
+        let capacityRetries = 0;
         try {
-          return await performRequest();
+          const request = buildRequest(apiKey, jwt, messages, requestDefinitions);
+          if (request.length > MAX_REQUEST_BYTES) throw new FastContextError("FC_OUTPUT_LIMIT");
+          return await requestToolCall(request, fetchImpl, budget, (event) => {
+            if (isRefreshableCapacityFailure({
+              code: event.code,
+              protocolReason: event.protocol_reason,
+            })) capacityRetries += 1;
+            notifyProtocol(onProtocolEvent, { ...event, turn, final_turn: finalTurn });
+          }, waitImpl);
         } catch (error) {
-          if (!isRefreshableCapacityFailure(error) || sessionRefreshes >= MAX_SESSION_REFRESHES) {
+          if (capacityRetries !== MAX_STREAM_RETRIES || !isRefreshableCapacityFailure(error)
+              || sessionRefreshes >= MAX_SESSION_REFRESHES) {
             throw error;
           }
           sessionRefreshes += 1;

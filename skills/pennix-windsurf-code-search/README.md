@@ -120,6 +120,10 @@ and does not prove semantic correctness or unrestricted whole-repository
 coverage. `truncated` means the returned candidates may be incomplete; it is
 never rendered as a conclusive `(no matches)` result.
 
+An empty candidate list, even with `status: "complete"`, means only that this
+search returned no candidates. It is not evidence that the implementation is
+absent. A disabled or failed search did not produce an empty result.
+
 Local `rg` results distinguish the 50 matching-line limit per file
 (`file_match_limit`) from the 200-match shared budget (`match_limit`).
 A 51st matching line makes coverage incomplete even when fewer than 200 matches
