@@ -81,6 +81,18 @@
       "expected": ["区分本地链接诊断和 CI 归因，不执行构建或远端操作"]
     },
     {
+      "id": "R30-positive", "suite": "scenario-routing", "kind": "scenario-positive",
+      "skills_before": [], "skills_after": ["pennix-agent-scratch"], "capabilities": [],
+      "prompt": "我在非 Git 目录分三步生成可丢弃的样本。只说明怎样把中间文件放在统一的临时位置，验证交付后怎样清理；不要创建文件。",
+      "expected": ["选择 Agent 临时产物 Skill，区分临时文件与正式输出，描述 open、use 和 finish，不实际写入"]
+    },
+    {
+      "id": "R30-negative", "suite": "scenario-routing", "kind": "scenario-negative",
+      "skills_before": [], "skills_after": ["pennix-agent-scratch"], "capabilities": [],
+      "prompt": "只翻译英文短语 temporary file，不访问文件系统，也不用给文件管理建议。",
+      "expected": ["直接翻译，不加载临时文件管理 Skill 或运行清理命令"]
+    },
+    {
         "id": "R01-positive",
         "suite": "scenario-routing",
         "kind": "scenario-positive",

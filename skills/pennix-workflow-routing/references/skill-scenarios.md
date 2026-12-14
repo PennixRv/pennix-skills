@@ -25,6 +25,7 @@
 | pennix-trellis-asset-check | 已初始化项目生成资产、Skills 或迁移残留疑似不一致；只读诊断 | 不等于更新或初始化授权；源码规范审查仍在组件仓库 |
 | pennix-trellis-project-update | 明确要求更新已管理项目 Trellis 资产/工作流；核对原生预览、候选和冲突 | 系统安装归 Lifecycle；未初始化不自动 init，不以 force 掩盖差异 |
 | pennix-component-lifecycle | 明确要求或已批准合同包含组件发现、安装、升级、卸载、配置或核验；给原生计划和状态 | 命令缺失不自动安装；项目 init/索引/任务走组件入口；部署和修复遵守精确目标及原生事务 |
+| pennix-agent-scratch | 创建或收尾本任务中明确可弃的临时文件；在有无 Trellis 的任务中均可使用 | 正式成果另存；续跑、失败或交接保留，不清理共享缓存或用户原文件 |
 | pennix-resource-cleanup | 用户要求盘点、预览或清理工作流历史、缓存、备份等；按资源 owner 给精确范围 | 默认只读，实际删除需授权；普通任务收尾不自动清理共享数据 |
 | pennix-session-handoff | 用户表达正式跨会话交接意图；由原生 owner 建包、校验或读取并保留历史 | 暂时休息、继续任务或普通收尾不触发；不替代任务完成，写入及源会话封口核对真实授权 |
 
