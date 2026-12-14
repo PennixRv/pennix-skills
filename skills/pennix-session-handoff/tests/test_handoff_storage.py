@@ -182,6 +182,25 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(rejected.returncode, 2)
                 self.assertIn(reason, json.loads(rejected.stdout)["reason"])
 
+    def test_stream_projection_rejects_broken_separators_before_protected_fields(self):
+        from io import StringIO
+
+        def project(text):
+            return storage._project_core(StringIO(text), {"verified", "source"}.__contains__,
+                                         1024, 4096, project_source=True)
+
+        self.assertEqual(project('{"conversation":[{"tokens":[-1.2e+3,false,null]}],'
+                                 '"verified":{"references":["evidence/report.json"]}}'),
+                         {"verified": {"references": ["evidence/report.json"]}})
+        for payload in (
+            '{"conversation":[] "verified":{"references":["evidence/report.json"]}}',
+            '{"source":{"rollout":[1,],"verified":{"references":["evidence/report.json"]}}}',
+            '{"conversation":[{"text":12e}],"verified":{}}',
+            '{"conversation":["\\q"],"verified":{}}',
+        ):
+            with self.subTest(payload=payload), self.assertRaises(storage.ContractError):
+                project(payload)
+
 
 if __name__ == "__main__":
     unittest.main()

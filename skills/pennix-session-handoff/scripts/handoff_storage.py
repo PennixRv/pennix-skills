@@ -95,7 +95,69 @@ def _project_core(
 
     def nonspace():
         char = take()
-        while char and char.isspace():
+        while char and char in " \t\r\n":
+            char = take()
+        return char
+
+    def skip_value(char, depth=0):
+        """Validate skipped JSON without retaining history strings or containers."""
+        if depth > 128:
+            raise ContractError("historical core nesting exceeds budget")
+        if char == '"':
+            while (char := take()) != '"':
+                if not char or ord(char) < 32:
+                    raise ContractError("historical core string is invalid")
+                if char == "\\":
+                    escape = take()
+                    if escape == "u":
+                        for _ in range(4):
+                            digit = take()
+                            if not digit or digit not in "0123456789abcdefABCDEF":
+                                raise ContractError("historical core escape is invalid")
+                    elif not escape or escape not in '"\\/bfnrt':
+                        raise ContractError("historical core escape is invalid")
+            return nonspace()
+        if char in ("{", "["):
+            is_object = char == "{"
+            end = "}" if is_object else "]"
+            char = nonspace()
+            if char == end:
+                return nonspace()
+            while True:
+                if is_object:
+                    if char != '"' or skip_value(char, depth + 1) != ":":
+                        raise ContractError("historical core object key is invalid")
+                    char = nonspace()
+                char = skip_value(char, depth + 1)
+                if char == end:
+                    return nonspace()
+                if char != ",":
+                    raise ContractError("historical core separator is invalid")
+                char = nonspace()
+        literal = {"n": "null", "t": "true", "f": "false"}.get(char)
+        if literal:
+            if any(take() != expected for expected in literal[1:]):
+                raise ContractError("historical core literal is invalid")
+            return nonspace()
+        if char == "-":
+            char = take()
+        if not char or char not in "0123456789":
+            raise ContractError("historical core value is invalid")
+
+        def digits(char):
+            if not char or char not in "0123456789":
+                raise ContractError("historical core number is invalid")
+            while char and char in "0123456789":
+                char = take()
+            return char
+
+        char = take() if char == "0" else digits(char)
+        if char == ".":
+            char = digits(take())
+        if char in ("e", "E"):
+            char = take()
+            char = digits(take() if char in ("+", "-") else char)
+        while char and char in " \t\r\n":
             char = take()
         return char
 
@@ -133,19 +195,19 @@ def _project_core(
                 # Legacy packages also embedded a second history under source.rollout.
                 result[name] = parse_object(at_root=False)
                 char = nonspace()
+            elif not select(name):
+                char = skip_value(char)
             else:
-                selected = select(name)
                 value, ends, quoted, escaped = [], [], False, False
                 if not char or char in ",}":
                     raise ContractError("historical core has an empty value")
                 while char:
                     if not quoted and not ends and char in ",}":
                         break
-                    if selected:
-                        if len(value) >= field_budget or total_budget <= 0:
-                            raise ContractError("handoff metadata projection exceeds budget")
-                        value.append(char)
-                        total_budget -= 1
+                    if len(value) >= field_budget or total_budget <= 0:
+                        raise ContractError("handoff metadata projection exceeds budget")
+                    value.append(char)
+                    total_budget -= 1
                     if quoted:
                         if char == '"' and not escaped:
                             quoted = False
@@ -162,11 +224,10 @@ def _project_core(
                     char = take()
                 if not char or quoted or ends:
                     raise ContractError("historical core is incomplete")
-                if selected:
-                    try:
-                        result[name] = json.loads("".join(value), object_pairs_hook=_unique_fields)
-                    except (ValueError, RecursionError) as exc:
-                        raise ContractError("historical identity value is invalid") from exc
+                try:
+                    result[name] = json.loads("".join(value), object_pairs_hook=_unique_fields)
+                except (ValueError, RecursionError) as exc:
+                    raise ContractError("historical identity value is invalid") from exc
             if char == "}":
                 break
             if char != ",":
