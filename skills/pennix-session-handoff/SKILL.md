@@ -168,6 +168,8 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 
 `inspect` 分别给出存储完整性、历史生命周期、当前接纳适用性和当前原生 Task 观察。当前包封存要求源已封边、目标已消费且没有未决接管或恢复；消费后的任务仍可继续工作，不要求整个任务结束。旧包按原始字节、明确身份、当前无相关未决操作及精确批准取得 `historical_readonly` 资格，不伪造当前 archive_eligible。
 
+需要核对项目材料是否仍被归档交接引用时，使用 `python3 "$PENNIX_HANDOFF" --project-root . references --handoff <core.json>`。该命令验证 ZIP 和项目关联，有界读取 core 的语义字段，不解包，不返回会话历史。仅在 `operation=references`、`status=ready`、`projection_version=1` 且 `handoff_id` 匹配时使用 `core`；失败、预算超限或版本不支持时保留待清理对象。此回执不代表交接接纳或删除授权。
+
 `archive`、`purge`、`restore`、`reopen` 都默认只读预览；只有 ID 和当前 digest 同时匹配才变更。旧仅传 ID 的调用也返回预览。先审查源清单、引用、阻断和净空间影响，再按已有授权确认对应对象。`archive` 用标准库无损 ZIP 保存全部原始成员、旧 lifecycle/ownership 原始字节、控制证据及成员清单；校验完整容器后原子发布，再镜像同一已提交事件，保留展开源，不能宣称已有净释放。
 
 `purge` 是另一次精确确认：先把源集合和 tombstone 意图提交到完整 ZIP，再退出获批源，最后提交完成事件。失败保留完整 ZIP 与定位证据，按新预览重试或 `restore`；未知成员、非前缀日志分叉或内容冲突保护该对象，不扩大删除范围。`restore` 私有展开并校验完整单元后原子发布，ZIP 留存；`reopen` 仅记录保留处置，不重新 claim/consume 或恢复实施批准。旧 ownership 只作历史成员，当前 authority 始终由 Task CLI 管理。不得删除 ZIP 唯一历史、原始 rollout、任务、当前 ownership/continuity 或其他 owner 的数据。渲染器只生成当前正式交接入口，不把封存历史渲染为可接管的新提示。

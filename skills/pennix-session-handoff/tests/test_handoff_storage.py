@@ -4,6 +4,7 @@ import hashlib
 import json
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -136,6 +137,50 @@ class StorageTests(unittest.TestCase):
             self.write()
         storage.write(self.archive, self.identifier, storage.sources(self.root, self.identifier), self.root, operation=operation)
         self.assertEqual(storage.verify(self.archive, self.identifier)["operation"], operation)
+
+    def test_archived_reference_projection_skips_large_history_and_checks_association(self):
+        name = "session-handoff.json"
+        old_history = [{"messages": ["x" * (9 * 1024 * 1024)]}]
+        core = {
+            "schema_version": 6, "kind": "pennix-session-handoff",
+            "handoff_id": self.identifier, "project": {"name": self.root.name},
+            "conversation": old_history,
+            "source": {"rollout": old_history, "evidence": ["evidence/source.md"]},
+            "verified": {"references": ["evidence/report.json"], "history": "not-a-reference"},
+        }
+        (self.directory / name).write_text(json.dumps(core), encoding="utf-8")
+        self.write()
+        script = Path(storage.__file__).with_name("handoff.py")
+        args = [sys.executable, str(script), "--project-root", str(self.root), "references",
+                "--handoff", str((self.directory / name).relative_to(self.root))]
+        (self.directory / name).write_text("different", encoding="utf-8")
+        changed = subprocess.run(args, capture_output=True, text=True)
+        self.assertEqual(changed.returncode, 2)
+        self.assertIn("core bytes differ", json.loads(changed.stdout)["reason"])
+        shutil.rmtree(self.directory)
+        checked = subprocess.run(args, capture_output=True, text=True, check=True)
+        receipt = json.loads(checked.stdout)
+        self.assertEqual((receipt["status"], receipt["projection_version"]), ("ready", 1))
+        self.assertNotIn("conversation", receipt["core"])
+        self.assertEqual(receipt["core"]["source"], {"evidence": ["evidence/source.md"]})
+        self.assertEqual(receipt["core"]["verified"], {"references": ["evidence/report.json"]})
+        self.assertFalse(self.directory.exists())
+
+    def test_archived_reference_projection_rejects_unknown_or_unbounded_metadata(self):
+        name = "session-handoff.json"
+        payload = {"schema_version": 99, "kind": "pennix-session-handoff",
+                   "handoff_id": self.identifier, "project": {"name": self.root.name}}
+        script = Path(storage.__file__).with_name("handoff.py")
+        args = [sys.executable, str(script), "--project-root", str(self.root), "references",
+                "--handoff", str((self.directory / name).relative_to(self.root))]
+        for metadata, reason in [({}, "schema is unknown"),
+                                 ({"references": ["x" * (1024 * 1024)]}, "exceeds budget")]:
+            with self.subTest(reason=reason):
+                (self.directory / name).write_text(json.dumps({**payload, **metadata}), encoding="utf-8")
+                self.write()
+                rejected = subprocess.run(args, capture_output=True, text=True)
+                self.assertEqual(rejected.returncode, 2)
+                self.assertIn(reason, json.loads(rejected.stdout)["reason"])
 
 
 if __name__ == "__main__":

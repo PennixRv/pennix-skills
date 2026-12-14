@@ -2420,6 +2420,8 @@ def main() -> int:
     status.add_argument("--handoff", required=True)
     inspect = sub.add_parser("inspect")
     inspect.add_argument("--handoff", required=True)
+    references = sub.add_parser("references", help="Read semantic references in an archived core without extracting it")
+    references.add_argument("--handoff", required=True)
     ownership = sub.add_parser("ownership")
     ownership_sub = ownership.add_subparsers(dest="ownership_command", required=True)
     for name in ("quiesce", "seal", "retire", "claim", "consume", "release", "reconcile", "status"):
@@ -2463,6 +2465,18 @@ def main() -> int:
             return 0
         if args.command == "inspect":
             emit("inspect", "ready", **inspect_handoff(root, args.handoff))
+            return 0
+        if args.command == "references":
+            identifier, _ = _destination(root, handoff_path=args.handoff)
+            core = storage.archived_reference_core(root, identifier)
+            project = core.get("project")
+            version = core.get("schema_version")
+            if (core.get("handoff_id") != identifier or core.get("kind") != KIND
+                    or not isinstance(project, dict) or project.get("name") != root.name):
+                raise ContractError("archived core association differs")
+            if type(version) is not int or version not in {4, 6, 8, 9, 11, 12, SCHEMA_VERSION}:
+                raise ContractError("archived core schema is unknown")
+            emit("references", "ready", handoff_id=identifier, projection_version=1, core=core)
             return 0
         if args.command == "prepare":
             handoff_id, result = lifecycle_prepare(root, args.handoff, args.mode)

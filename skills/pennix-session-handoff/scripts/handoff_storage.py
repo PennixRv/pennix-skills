@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import itertools
 import json
 import os
@@ -13,6 +14,7 @@ import tempfile
 import zipfile
 from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
+from typing import Callable, TextIO
 
 from workflow_contracts import ContractError
 
@@ -78,21 +80,31 @@ def historical_identity(path: Path) -> dict:
     This verifies the selected fields, not historical schema/admission semantics.
     """
     selected = {"schema_version", "kind", "handoff_id", "project", "work_context"}
-    result = {}
     with path.open("r", encoding="utf-8", newline="") as source:
-        chunks = iter(lambda: source.read(64 * 1024), "")
-        characters = (char for chunk in chunks for char in chunk)
-        def take():
-            return next(characters, "")
-        def nonspace():
+        return _project_core(source, selected.__contains__, 256 * 1024, 5 * 256 * 1024)
+
+
+def _project_core(
+    source: TextIO, select: Callable[[str], bool], field_budget: int, total_budget: int,
+    *, project_source: bool = False,
+) -> dict:
+    characters = (char for chunk in iter(lambda: source.read(64 * 1024), "") for char in chunk)
+
+    def take():
+        return next(characters, "")
+
+    def nonspace():
+        char = take()
+        while char and char.isspace():
             char = take()
-            while char and char.isspace():
-                char = take()
-            return char
-        if nonspace() != "{":
-            raise ContractError("historical core identity is not an object")
+        return char
+
+    def parse_object(at_root=True):
+        nonlocal total_budget
         char = nonspace()
-        seen = set()
+        seen, result = set(), {}
+        if char == "}":
+            return result
         while char != "}":
             if char != '"':
                 raise ContractError("historical top-level key is invalid")
@@ -105,7 +117,10 @@ def historical_identity(path: Path) -> dict:
                 if char == '"' and not escaped:
                     break
                 escaped = char == "\\" and not escaped
-            name = json.loads("".join(key))
+            try:
+                name = json.loads("".join(key))
+            except ValueError as exc:
+                raise ContractError("historical core key is invalid") from exc
             if name in seen:
                 raise ContractError("historical core has duplicate top-level fields")
             seen.add(name)
@@ -114,39 +129,58 @@ def historical_identity(path: Path) -> dict:
             if nonspace() != ":":
                 raise ContractError("historical identity separator is invalid")
             char = nonspace()
-            value, depth, quoted, escaped = [], 0, False, False
-            while char:
-                if not quoted and depth == 0 and char in ",}":
-                    break
-                if name in selected:
-                    if len(value) >= 256 * 1024:
-                        raise ContractError("historical identity projection exceeds budget")
-                    value.append(char)
-                if quoted:
-                    if char == '"' and not escaped:
-                        quoted = False
-                    escaped = char == "\\" and not escaped
-                elif char == '"':
-                    quoted = True
-                elif char in "[{":
-                    depth += 1
-                elif char in "]}":
-                    depth -= 1
-                    if depth < 0:
-                        raise ContractError("historical identity nesting is invalid")
-                char = take()
-            if not char or quoted or depth:
-                raise ContractError("historical core is incomplete")
-            if name in selected:
-                try:
-                    result[name] = json.loads("".join(value), object_pairs_hook=_unique_fields)
-                except (ValueError, RecursionError) as exc:
-                    raise ContractError("historical identity value is invalid") from exc
+            if project_source and at_root and name == "source" and char == "{":
+                # Legacy packages also embedded a second history under source.rollout.
+                result[name] = parse_object(at_root=False)
+                char = nonspace()
+            else:
+                selected = select(name)
+                value, ends, quoted, escaped = [], [], False, False
+                if not char or char in ",}":
+                    raise ContractError("historical core has an empty value")
+                while char:
+                    if not quoted and not ends and char in ",}":
+                        break
+                    if selected:
+                        if len(value) >= field_budget or total_budget <= 0:
+                            raise ContractError("handoff metadata projection exceeds budget")
+                        value.append(char)
+                        total_budget -= 1
+                    if quoted:
+                        if char == '"' and not escaped:
+                            quoted = False
+                        escaped = char == "\\" and not escaped
+                    elif char == '"':
+                        quoted = True
+                    elif char in "[{":
+                        ends.append("]" if char == "[" else "}")
+                        if len(ends) > 128:
+                            raise ContractError("historical core nesting exceeds budget")
+                    elif char in "]}":
+                        if not ends or ends.pop() != char:
+                            raise ContractError("historical core nesting is invalid")
+                    char = take()
+                if not char or quoted or ends:
+                    raise ContractError("historical core is incomplete")
+                if selected:
+                    try:
+                        result[name] = json.loads("".join(value), object_pairs_hook=_unique_fields)
+                    except (ValueError, RecursionError) as exc:
+                        raise ContractError("historical identity value is invalid") from exc
             if char == "}":
                 break
+            if char != ",":
+                raise ContractError("historical core separator is invalid")
             char = nonspace()
-        if nonspace():
-            raise ContractError("historical core has trailing data")
+            if char == "}":
+                raise ContractError("historical core has a trailing separator")
+        return result
+
+    if nonspace() != "{":
+        raise ContractError("historical core identity is not an object")
+    result = parse_object()
+    if nonspace():
+        raise ContractError("historical core has trailing data")
     return result
 
 
@@ -368,6 +402,40 @@ def verify(path: Path, identifier: str) -> dict:
         if isinstance(exc, ContractError):
             raise
         raise ContractError("handoff ZIP is invalid") from exc
+
+
+REFERENCE_HISTORY = {"conversation", "history", "messages", "records", "rollout"}
+
+
+def _exclude_history(value):
+    if isinstance(value, dict):
+        return {name: _exclude_history(item) for name, item in value.items() if name not in REFERENCE_HISTORY}
+    if isinstance(value, list):
+        return [_exclude_history(item) for item in value]
+    return value
+
+
+def archived_reference_core(root: Path, identifier: str) -> dict:
+    """Verify an owner's ZIP and project its semantic core without extracting it."""
+    path = zip_path(root, identifier)
+    before = fingerprint(path, content=False)
+    manifest = verify(path, identifier)
+    name = "session-handoff.json"
+    expanded = safe_path(root, package_directory(root, identifier) / name)
+    if expanded.exists() and fingerprint(expanded)[-1] != manifest["members"][name]["sha256"]:
+        raise ContractError("expanded and ZIP core bytes differ")
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open(name) as member:
+            with io.TextIOWrapper(member, encoding="utf-8", newline="") as source:
+                core = _project_core(
+                    source, lambda key: key not in REFERENCE_HISTORY,
+                    1024 * 1024, 1024 * 1024, project_source=True,
+                )
+    except zipfile.BadZipFile as exc:
+        raise ContractError("handoff ZIP changed during reference inspection") from exc
+    if fingerprint(path, content=False) != before:
+        raise ContractError("handoff ZIP changed during reference inspection")
+    return _exclude_history(core)
 
 
 def write(path: Path, identifier: str, members: dict[str, Path], root: Path, *, qualification=None, operation=None, input_lifecycle_digest=None, source_locations=None) -> dict:
