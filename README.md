@@ -56,6 +56,8 @@ Codex 自定义 Responses API URL 属于 `workflow.config`，静态 API Key 属�
 
 共享集合安装在 `$HOME/.agents/skills/pennix-skills` 和 `$HOME/.agents/skills/pennix-skills-extra`；`CODEX_HOME` 继续管理 Codex 配置，不切换共享集合版本。旧目录通过 Lifecycle 的同版本 `repair` 迁移，再用 `update` 升级内容；不要手动移动安装树或 receipt。
 
+任务需要可丢弃的脚本、缓存或中间产物时，使用 `pennix-agent-scratch`，由 Pennix Lifecycle 建立私有临时范围并判断何时可以回收。盘点已有的任务、会话、索引或备份等工作流资源时，使用 `pennix-resource-cleanup`，再由各资源的原生入口处理。两者都不从文件名或修改时间推断用户文件可以删除。
+
 维护时运行 `python3 scripts/collection.py verify`；同步工作流先用 `python3 scripts/collection.py sources` 验证并读取固定来源，按声明的 `archive` 或 `npm-pack` 模式生成目录，再验证完整集合。修改先进入真实来源仓库，物化目录不直接编辑。集合、各 Skill 与 `evaluations/` 的离线测试分别运行；离线检查不代表模型实际路由通过。
 
 ## 评测失败、预算与恢复

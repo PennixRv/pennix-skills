@@ -7,6 +7,7 @@
     "pptx": {"path": "skills/pptx", "license": "LICENSE.txt"},
     "xlsx": {"path": "skills/xlsx", "license": "LICENSE.txt"},
     "pennix-agent-output-quality": {"path": "skills/pennix-agent-output-quality", "license": null},
+    "pennix-agent-scratch": {"path": "skills/pennix-agent-scratch", "license": null},
     "pennix-chinese-tech-writing": {"path": "skills/pennix-chinese-tech-writing", "license": "LICENSE"},
     "pennix-codegraph-integration": {"path": "skills/pennix-codegraph-integration", "license": null},
     "pennix-component-lifecycle": {"path": "skills/pennix-component-lifecycle", "license": null},
