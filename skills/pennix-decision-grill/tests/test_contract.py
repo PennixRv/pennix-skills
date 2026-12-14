@@ -32,6 +32,8 @@ class DecisionGrillContractTests(unittest.TestCase):
     def test_custom_partial_and_changed_answers_preserve_actual_decisions(self) -> None:
         for marker in ("按实际意图记录", "部分回答只关闭已答节点", "只重开受影响的决定", "保留旧结论与原因", "回答到来后继续规划"):
             self.assertIn(marker, self.content)
+        self.assertIn("只追问仍必要的未答项", self.content)
+        self.assertIn("移除冲突的旧表述", self.content)
 
     def test_evidence_does_not_erase_the_decision_checkpoint_or_choose_for_user(self) -> None:
         for marker in ("先在当前任务保存", "返回动作", "teammate 只交报告", "不加轮询或另一套调度器", "证据与依赖尚未完成", "空列表不等于整体方案获接受"):
@@ -103,6 +105,8 @@ class DecisionGrillContractTests(unittest.TestCase):
             "纳入规划不等于实施批准",
             "回读原始请求、主线决策和未决项",
             "不能让额外发现取代主线",
+            "无关事项不打断主线",
+            "且仍需用户决定时才问",
         ):
             self.assertIn(marker, self.content)
 
