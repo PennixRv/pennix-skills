@@ -11,9 +11,9 @@ description: "跨组件职责、辅助方法组合或五阶段衔接不清时，
 
 ## 业务场景与方法组合
 
-先核对当前角色，再采用下文方法。Trellis 团队协作（Trellis Teamwork）的执行者称为 Trellis 团队成员（Trellis teammate；复数 Trellis teammates），仅承接明确的只读研究、审查或验证包；Paseo 并行协作（Paseo-based-parallelism）的执行者称为 Paseo 委派 Agent（Paseo delegated-agent），仅承接主 Agent 已授权的第四阶段实施包。机制、执行者、session、工作树和 attempt 分别命名，原生接口标识保持不变。
+先核对当前角色，再采用下文方法。「Trellis 团队协作」("Trellis Teamwork") 的「Trellis 团队成员」("Trellis teammate") 承接明确的只读研究、审查或验证工作包；「Paseo 协作」("Paseo Collaboration") 的「Paseo 协作者」("Paseo Collaborator") 仅承接主 Agent 在「任务实施与测试验证阶段」已授权的工作包。会话、工作树和尝试各指其原生对象，接口标识保持不变；其他正式用词按需查阅 `trellis-meta` 的术语索引。
 
-两类执行者均不直接询问用户、不代答、不把用户提问工具列为必需能力；缺项、范围外选择或冲突按本机制原生结果合同返回限制、unresolved 或 blocked，由主 Agent 先补证或调整分工，确需用户决定时再询问。读取通用方法不使执行者进入主控需求、方案或阶段接受流程。团队成员只写指定报告；获准的委派 Agent 可在实施包内修改、测试和提交，最终接受、集成与收尾仍归主 Agent／owner。
+两类执行者均不直接询问用户、不代答，也不把用户提问工具列为必需能力；缺项、范围外选择或冲突按各自原生合同返回限制、`unresolved` 或 `blocked`，由主 Agent 先补证或调整分工，确需用户决定时再询问。读取通用方法不改变角色范围。团队成员只写指定报告；获准的 Paseo 协作者可在工作包内修改、测试和提交，最终接受、集成与收尾仍由主 Agent 或任务所有者负责。
 
 需要在主集合与 extra 中比较或组合方法时，读取 [全量业务场景](references/skill-scenarios.md)。它说明场景、相邻方法、权限与返回位置；成员及安装来源仍以各自 `collection.json` 和 owner 回执为准。只为阶段衔接时读取 [阶段路由](references/phase-routing.md)，不必同时读取全部引用。
 

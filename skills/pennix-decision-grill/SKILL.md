@@ -11,7 +11,7 @@ metadata:
 
 ## 与项目规划入口协作
 
-先核对调用角色：本 Skill 的用户交互与方案批准方法由主 Agent 使用。Trellis 团队协作（Trellis Teamwork）的 Trellis 团队成员（Trellis teammate）只处理明确的只读证据包；Paseo 并行协作（Paseo-based-parallelism）的 Paseo 委派 Agent（Paseo delegated-agent）直接实施「任务实施与测试验证阶段」已授权的工作包。两者均不直接向用户提问，不要求提问工具，不代答，也不接管主 Agent 的前期规划或主持「交付审查与现场收尾阶段」的接受。遇到本方法中的未决用户选择，按本机制既有报告合同返回限制、unresolved 或 blocked；主 Agent 先核验和协调，再决定是否需要询问用户。授权包内的独立工作继续，实施者保全源码与候选。
+先核对调用角色：本 Skill 的用户交互与方案批准方法由主 Agent 使用。「Trellis 团队协作」("Trellis Teamwork") 的「Trellis 团队成员」("Trellis teammate") 只处理明确的只读证据包；「Paseo 协作」("Paseo Collaboration") 的「Paseo 协作者」("Paseo Collaborator") 直接实施「任务实施与测试验证阶段」已授权的工作包。两者均不直接向用户提问，不要求提问工具，不代答，也不接管主 Agent 的前期规划或主持「交付审查与现场收尾阶段」的接受。遇到本方法中的未决用户选择，按本机制既有报告合同返回限制、unresolved 或 blocked；主 Agent 先核验和协调，再决定是否需要询问用户。授权包内的独立工作继续，实施者保全源码与候选。
 
 Trellis 项目由已选 workflow 和当前阶段 Skill 负责目标探索、候选构造、方案形成、整体审查、结果接受、实施授权及变化分流。「决策空间构造与归并阶段」就问已就绪、会改变候选或授权边界的选择；「解决方案设计与收敛阶段」解决依赖具体方案的取舍，在移交实施前确定能预见的发布、部署和停止条件。本 Skill 只提供重要用户选择的交互方法，将真实答复及影响写回当前任务并返回该阶段；不自行推进阶段或复制状态、schema、revision 和命令参数。按宿主声明路径加载入口，其他版本遵守其实际合同，不猜造接口。
 

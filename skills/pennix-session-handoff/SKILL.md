@@ -111,9 +111,9 @@ python3 "$PENNIX_HANDOFF" --project-root . read --handoff <core.json> --view pro
 
 当前 CR 状态由 source `prepare` 收据中的四个 `cr_*` 字段记录；目标会话在 `$trellis-start` 后重新读取并协调当前 CR。目标 attestation 只用 `facts_reconciled` 表示当前事实已完成对账，不重复记录 CR 状态。
 
-## 生命周期收据与保留
+## 生命周期记录与保留
 
-不可变 core 不是消费状态数据库。单独的本地追加收据可以记录源收敛、目标协调和保留，位于 Git 外：
+不可变 core 不记录接纳或归属状态。源侧就绪、目标协调和保留操作追加到 Git 之外的生命周期记录：
 
 ```text
 .trellis/session-handoffs/<handoff-id>/lifecycle.jsonl
@@ -152,9 +152,9 @@ write -> validate -> prepare(core_only)
 
 独立的 `seal` 仅用于无任务的已捕获边界；它要求同一规范源会话、配对 prompt，以及当前无任务、无陈旧指针、无错误或歧义的原生结果。它不创建任务，也不绕过任务归属。会话身份来自 Trellis 独立的 `session_source`，不是任务指针的 `source`。
 
-对包含任务的包，接纳前必须完成源侧归属 `quiesce`、`seal` 和 `retire`。缺失本地证据或当前原生状态仍为 `sealed`／`claiming` 时保持 `pending`。`admit` 复用生命周期 status 的实时源门禁；有效目标 attestation 不能把 `pending` 源变成已协调接纳。原生归属丢失但 witness 仍在时，保留围栏，按准确错误路径从原生证据或备份恢复；不得删围栏或重置代数。源就绪与目标协调是两条独立收据轴。
+对包含任务的包，接纳前必须完成源侧归属 `quiesce`、`seal` 和 `retire`。缺失本地证据或当前原生状态仍为 `sealed`／`claiming` 时保持 `pending`。`admit` 复用生命周期 `status` 的实时源门禁；有效目标 attestation 不能把 `pending` 源变成已协调接纳。原生归属丢失但 witness 仍在时，保留围栏，按准确错误路径从原生证据或备份恢复；不得删围栏或重置代数。回执分别报告源侧就绪与目标协调，两者不可替代。
 
-`admit` 的目标 attestation 始终按固定顺序累计：完整读取核心视图、完整读取配对 prompt、完成 `$trellis-start` 所需上下文、协调当前事实。已有明确上下文时不重复启动检查。未完成的前缀只报告进度，不创建目标预约，也不标记消费；只有完整四步前缀才记录 `reconciled` 这一逻辑消费标记。相同目标可在中断后重试，其他目标不能消费。源仍 pending 时返回 `pending`，保持可重试且不声明消费。`target_source` 必须精确等于当前 Trellis 直接 `session_source` 的 `session:<target-key>`；规范源、源 rollout ID 和 rollout 会话 ID 不能冒充目标身份。
+`admit` 的目标 attestation 始终按固定顺序累计：完整读取核心视图、完整读取配对 prompt、完成 `$trellis-start` 所需上下文、协调当前事实。已有明确上下文时不重复启动检查。四步未齐时只报告进度，不创建目标预约，也不记录接纳完成；完成这四步才记录 `reconciled`。相同目标可在中断后重试，其他目标不能替换。源仍未就绪时返回 `pending`，保留重试入口。`target_source` 必须精确等于当前 Trellis 直接 `session_source` 的 `session:<target-key>`；规范源、源 rollout ID 和 rollout 会话 ID 不能冒充目标身份。
 
 接纳从不执行 `pending.next_action`，不启动任务，不改变任务指针，也不关闭任务。后续继续必须另行获得授权，依次执行归属 `claim` 和 `consume`，再依据当前任务分类和阶段使用 `$trellis-continue`；两项归属操作不推进任务阶段。只读研究不以 `task.py start` 推定实施授权；变更任务只有在当前阶段授权与接受门禁满足时才 start，已经运行的工作恢复已有检查点。不要为了取得直接会话身份运行 start，也不要把初次接纳的停止边界重用于后续明确授权的继续。任务关闭按 `$trellis-delivery-review-and-closeout` 核验后，通过原生 `complete` 或 `cancel` 使用当前精确任务路径；它们分别进入 `completed/YYYY-MM` 或 `cancelled`。`$trellis-finish-work` 只记录进展，不代替生命周期关闭，不制造会话指针。
 
@@ -166,7 +166,7 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.json> --confirm-handoff-id <id> --confirm <fresh-digest>
 ```
 
-`inspect` 分别给出存储完整性、历史生命周期、当前接纳适用性和当前原生 Task 观察。当前包封存要求源已封边、目标已消费且没有未决接管或恢复；消费后的任务仍可继续工作，不要求整个任务结束。旧包按原始字节、明确身份、当前无相关未决操作及精确批准取得 `historical_readonly` 资格，不伪造当前 archive_eligible。
+`inspect` 分别给出存储完整性、历史生命周期、当前接纳适用性和当前原生 Task 观察。当前包封存要求源已封边、目标已完成交接接纳且没有未决接管或恢复；任务仍可继续，不要求整个任务结束。旧包按原始字节、明确身份、当前无相关未决操作及精确批准取得 `historical_readonly` 资格，不伪造当前 `archive_eligible`。
 
 需要核对项目材料是否仍被归档交接引用时，使用 `python3 "$PENNIX_HANDOFF" --project-root . references --handoff <core.json>`。该命令验证 ZIP 和项目关联，有界读取 core 的语义字段，不解包，不返回会话历史。仅在 `operation=references`、`status=ready`、`projection_version=1` 且 `handoff_id` 匹配时使用 `core`；失败、预算超限或版本不支持时保留待清理对象。此回执不代表交接接纳或删除授权。
 
@@ -178,16 +178,16 @@ python3 "$PENNIX_HANDOFF" --project-root . retention archive --handoff <core.jso
 
 目标会话中“关闭交接”只表示在继续工作前用当前 Trellis 事实协调捕获任务：
 
-1. 核验精确包，并在收据不是 `ready` 时停止。
+1. 核验精确包；回执不是 `ready` 时停止。
 2. 通过 `read --view core` 和 `read --view prompt` 分别完整阅读，保留提示词的读取摘要，历史按需阅读。
-3. 按 `$trellis-start` 补齐缺失上下文，将捕获任务、Git、证据和待处理动作与当前事实比较。用 `action_authorized=false` 和真实的阅读范围记录累计 `admit` 进度；只有完整核心与 prompt 阅读、上下文初始化和协调序列才算消费。
+3. 按 `$trellis-start` 补齐缺失上下文，将捕获任务、Git、证据和待处理动作与当前事实比较。用 `action_authorized=false` 和真实的阅读范围记录累计 `admit` 进度；只有完整核心与 prompt 阅读、上下文初始化和事实协调均完成，才算接纳交接。
 4. 已经处于 completed／cancelled 的任务只核验当前事实，不重复关闭。仍非终态的任务，即使材料看似完成，也不由接纳授予关闭权；只有另有明确关闭授权、当前归属及原生收尾审查通过时，才独立执行 complete／cancel。接纳阶段停在用户约定位置。`$trellis-finish-work` 仅记录进展。
 5. 如果任务未完成、已变化或被阻塞，不从快照关闭；记录当前处置，并且只有适合继续时使用 `$trellis-continue`。
 6. 协调后停止。不要执行 pending next action，也不要在用户后续指令前开始新的实施。
 
-不完整读取、超时、网络或模型中断、进程退出都不算消费。已有 `admitted` 收据时，相同目标恢复同一尝试；其他目标不能替换。成功接纳后，包保留归档独立于消费，可重试。会话内压缩和普通重启只恢复目标当前任务，不调用交接接纳；手动重新进入时，已完成的目标收据是幂等的。
+不完整读取、超时、网络或模型中断、进程退出都不算完成交接接纳。已有 `admitted` 回执记录时，相同目标恢复同一尝试；其他目标不能替换。接纳后，归档交接包是独立操作，可以重试。会话内压缩和普通重启只续接目标当前任务，不调用交接接纳；手动重新进入时，同一目标重复接纳返回原有结果。
 
-交接包只是导航提示。`ready` 收据不证明任务完成，也不授权关闭当前无关任务。源 rollout 会话 ID 不绑定目标 Trellis 任务。
+交接包只是导航提示。`ready` 回执不证明任务完成，也不授权关闭当前无关任务。源 rollout 会话 ID 不绑定目标 Trellis 任务。
 
 ## 任务归属转移
 
@@ -219,7 +219,7 @@ python3 "$PENNIX_HANDOFF" --project-root . ownership reconcile --handoff <core.j
 python3 "$PENNIX_HANDOFF" --project-root . ownership release --handoff <core.json> --expected-generation <n> --explicit-user-request
 ```
 
-新会话完成只读接纳且用户明确授权继续后，才可以 claim 并消费归属：
+新会话完成只读交接接纳且用户明确授权继续后，才可以认领任务归属，再确认任务归属：
 
 ```bash
 python3 "$PENNIX_HANDOFF" --project-root . ownership claim --handoff <core.json> --expected-generation <n> --explicit-user-request
