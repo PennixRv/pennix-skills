@@ -114,10 +114,10 @@ def _render_document(root: Path, relative: str, payload: Mapping[str, Any]) -> s
         "## 新会话必经路径", "",
         "1. 读取 `AGENTS.md` 和 `.trellis/workflow.md`。",
         "2. 对精确的包 JSON 运行 `$pennix-session-handoff` 核验。",
-        "3. 只有结构核验和源生命周期 receipt 为 `ready` 时，才用 `handoff read --view core` 和 `handoff read --view prompt` 分别从 offset=0 开始，沿 next_offset 读到 complete=true。提示词各页的 prompt_sha256 必须相同；完整读完后在接纳声明中使用该值。历史按需读取。",
-        "4. 运行 `$trellis-start`，再将捕获的任务、Git 状态、证据和 pending action 与当前事实比较。",
-        "5. 初次接纳期间不要调用 `task.py start` 或 claim 归属，也不要从此快照关闭任务。核心视图缺页、输出截断或中断时不得声明已读；完整的必读和协调序列结束前不要记录接纳。",
-        "6. 后续用户指令授权继续此任务时，先依次执行归属 `claim` 和 `consume`；两者只完成当前直接目标会话的任务归属变更，不推进阶段。随后使用 `$trellis-continue` 按实际分类和阶段继续。只读研究不以 task.py start 推定实施授权；变更工作只有在当前阶段授权与接受门禁满足时才开始；已经运行的工作恢复其检查点。后续授权后的继续或会话内压缩不重跑初次接纳的停止步骤。",
+        "3. 只有结构核验和源生命周期回执均为 `ready` 时，才用 `handoff read --view core` 和 `handoff read --view prompt` 分别从 `offset=0` 开始，沿 `next_offset` 读到 `complete=true`。提示词各页的 `prompt_sha256` 必须相同；完整读完后在接纳声明中使用该值。历史按需读取。",
+        "4. 运行 `$trellis-start`，再将捕获的任务、Git 状态、证据和待处理动作与当前事实比较。",
+        "5. 初次接纳期间不要调用 `task.py start` 或认领任务归属，也不要从此快照关闭任务。核心视图缺页、输出截断或中断时不得声明已读；完整阅读并核对当前事实后才记录接纳。",
+        "6. 后续用户指令授权继续此任务时，先认领任务归属（`claim`），再确认任务归属（`consume`）。两项操作只变更当前目标会话的任务归属，不推进阶段。随后使用 `$trellis-continue` 按实际分类和阶段继续。只读研究不以 task.py start 推定实施授权；变更工作只有在当前阶段授权与接受门禁满足时才开始；已经运行的工作恢复其检查点。后续授权后的继续或会话内压缩不重跑初次接纳的停止步骤。",
         "7. 任务推进和收尾按 Trellis 当前生命周期处理：`$trellis-delivery-review-and-closeout` 核验后使用原生 `complete` 或 `cancel`；`$trellis-finish-work` 仅记录进展。历史封存按已有清理授权先预览 `retention archive`，核对具体 ID 和当前 digest 后才确认；归档保留源，purge 是独立批准的源退出，restore/reopen 不恢复接管权限。",
         "8. 协调后停止。没有后续用户指令时，不执行 pending next action，也不开始实施。",
         "9. 当前用户指令、Trellis、Issue 状态、Git 和当前文件是更高优先级事实。", "",
@@ -171,9 +171,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         _check_pair(root, args.handoff)
         entry = (
             "当前会话位于 %s。先读取 `AGENTS.md` 和 `.trellis/workflow.md`，再使用 "
-            "`$pennix-session-handoff` 对 `%s` 运行 `handoff validate --handoff %s`；只有 receipt 为 `ready` 才继续。"
-            "再核验源生命周期 status 为 ready。随后用 `handoff read --handoff %s --view core` 和 "
-            "`handoff read --handoff %s --view prompt`，分别沿 next_offset 完整阅读到 complete=true；记录提示词各页共有的 prompt_sha256。历史按需读取。按 `$trellis-start` 严格核对并收敛交接 task；不得执行 pending next action，停在可继续交接前会话任务的现场。"
+            "`$pennix-session-handoff` 对 `%s` 运行 `handoff validate --handoff %s`；只有回执为 `ready` 才继续。"
+            "再核验源生命周期的 `status` 为 `ready`。随后用 `handoff read --handoff %s --view core` 和 "
+            "`handoff read --handoff %s --view prompt`，分别沿 `next_offset` 完整阅读到 `complete=true`；记录提示词各页共有的 `prompt_sha256`。历史按需读取。按 `$trellis-start` 核对当前任务现场并记录接纳；不得执行 pending next action，也不认领任务归属。"
             % (json.dumps(str(root), ensure_ascii=False), args.handoff, args.handoff, args.handoff, args.handoff)
         )
         print("可直接复制到新会话的短提示词：\n\n```text\n%s\n```" % entry)

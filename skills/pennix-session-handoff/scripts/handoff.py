@@ -1394,7 +1394,7 @@ def _read_ownership_intent(path: Path, handoff_id: str) -> Optional[dict]:
         raise ContractError("ownership operation intent exceeds budget")
     value = load_json_file(path)
     required = {"schema_version", "kind", "handoff_id", "operation", "session", "package_digest", "expected_generation", "expected_continuity_digest", "native_before_digest", "receipt_fingerprint"}
-    if set(value) != required or type(value["schema_version"]) is not int or value["schema_version"] != 1 or value["kind"] != "pennix-handoff-ownership-intent" or value["handoff_id"] != handoff_id:
+    if not required <= value.keys() or value.keys() - required - {"release_owner_digest"} or type(value["schema_version"]) is not int or value["schema_version"] != 1 or value["kind"] != "pennix-handoff-ownership-intent" or value["handoff_id"] != handoff_id:
         raise ContractError("ownership operation intent identity is invalid")
     if value["operation"] not in {"quiesce", "seal", "retire", "claim", "consume", "release"}:
         raise ContractError("ownership operation intent action is invalid")
@@ -1405,6 +1405,12 @@ def _read_ownership_intent(path: Path, handoff_id: str) -> Optional[dict]:
             continue
         if not isinstance(value[key], str) or not re.fullmatch(r"[a-f0-9]{64}", value[key]):
             raise ContractError("ownership operation intent digest is invalid")
+    if "release_owner_digest" in value and (
+        value["operation"] != "release"
+        or not isinstance(value["release_owner_digest"], str)
+        or not re.fullmatch(r"[a-f0-9]{64}", value["release_owner_digest"])
+    ):
+        raise ContractError("release owner digest is invalid")
     record = value["receipt_fingerprint"]
     if not isinstance(record, list) or len(record) != 5 or not all(type(part) is int for part in record):
         raise ContractError("ownership operation receipt identity is invalid")
@@ -1705,8 +1711,9 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             and previous.get("generation") == generation
             and previous.get(identity_field) == _direct_session_id(root)
         )
+    bind_status = operation not in {"quiesce", "release"}
     if previous is None:
-        previous = _ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=operation != "quiesce")
+        previous = _ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=bind_status)
     receipt_path = _lifecycle_path(root, handoff_id)
     _regular_file(receipt_path, "prepared lifecycle receipt")
     receipt_fingerprint = storage.fingerprint(receipt_path, content=False)
@@ -1743,6 +1750,14 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             resuming_intent = True
         else:
             intent = {**request_identity, "native_before_digest": storage.digest(previous), "receipt_fingerprint": receipt_fingerprint}
+            prior_owner = previous.get("previous_owner")
+            if (
+                operation == "release" and isinstance(prior_owner, dict)
+                and previous.get("package_id") == handoff_id and previous.get("package_digest") == package_digest
+                and previous.get("generation") == generation and previous.get("source_session_id") == intent["session"]
+                and prior_owner.get("target_session_id") == intent["session"] and prior_owner.get("status") == "consumed"
+            ):
+                intent["release_owner_digest"] = storage.digest({**prior_owner, "generation": generation + 1})
             storage.atomic_record(intent_path, intent)
     try:
         completed_states = {"quiesce": "quiescing", "seal": "sealed", "retire": "ready", "claim": "claimed", "consume": "consumed"}
@@ -1754,12 +1769,18 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             and previous.get(actor_field) == intent["session"]
             and (intent["expected_continuity_digest"] is None or previous.get("target_continuity_digest", previous.get("continuity_digest")) == intent["expected_continuity_digest"])
         )
-        if resuming_intent and operation == "release" and previous.get("status") == "absent":
+        restored_owner = intent.get("release_owner_digest")
+        absent_owner = restored_owner is None and previous.get("status") == "absent"
+        released_again = restored_owner is not None and storage.digest(previous) == restored_owner
+        if resuming_intent and operation == "release" and (absent_owner or released_again):
             current = _task_current(root)
             selected = current.get("current_task")
             if current.get("source") != "session:" + intent["session"] or not isinstance(selected, dict) or selected.get("id") != task_id or selected.get("dir") != task_path:
                 raise ContractError("release recovery requires the source's direct native task pointer")
-            result = {"status": "release_observed", "generation": generation, "task_id": task_id, "observation": "native ownership absent; direct source task pointer present"}
+            result = {
+                "status": "release_observed", "generation": generation + int(released_again), "task_id": task_id,
+                "observation": "prior native owner restored; direct source task pointer present" if released_again else "native ownership absent; direct source task pointer present",
+            }
         elif completed:
             result = previous
         else:
@@ -1770,7 +1791,7 @@ def ownership_operation(root: Path, operation: str, handoff_path: str, *, explic
             )
     except ContractError:
         try:
-            unchanged = storage.digest(_ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=operation != "quiesce")) == intent["native_before_digest"]
+            unchanged = storage.digest(_ownership_call(root, "status", task_id, task_path, handoff_id, package_digest, None, explicit=False, bind_package=bind_status)) == intent["native_before_digest"]
             with storage.lock(root):
                 if unchanged and _read_ownership_intent(intent_path, handoff_id) == intent and storage.fingerprint(receipt_path, content=False) == intent["receipt_fingerprint"]:
                     intent_path.unlink()

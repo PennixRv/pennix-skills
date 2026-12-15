@@ -287,6 +287,51 @@ class RetentionTests(unittest.TestCase):
         self.assertEqual(mutations, ["release"])
         self.assertFalse((core.parent / storage.OWNERSHIP_INTENT).exists())
 
+    def test_release_receipt_failure_requires_the_exact_restored_owner(self):
+        root = self.fixture.make_git_root(with_task=True)
+        self.addCleanup(shutil.rmtree, root)
+        written = self.fixture.run_cli(root, "write", "--request", str(self.fixture.make_request(root)), "--explicit-user-request")
+        relative = self.fixture.handoff_path_from(written.stdout)
+        core = root / relative
+        handoff.lifecycle_prepare(root, relative, "core_only")
+        restored = {"status": "consumed", "generation": 8, "package_id": "previous", "target_session_id": "source"}
+        state = {
+            "status": "sealed", "generation": 7, "package_id": core.parent.name,
+            "package_digest": handoff._ownership_core_digest(core).removeprefix("sha256:"),
+            "source_session_id": "source", "previous_owner": {**restored, "generation": 5},
+        }
+        mutations = []
+
+        def native(_root, operation, *_args, **kwargs):
+            if operation == "status":
+                self.assertFalse(kwargs["bind_package"])
+                return dict(state)
+            if state["status"] != "sealed":
+                raise handoff.ContractError("native package is no longer current")
+            mutations.append(operation)
+            state.clear()
+            state.update(restored)
+            return {"status": "released", "generation": 8}
+
+        def release():
+            return handoff.ownership_operation(root, "release", relative, explicit=True, expected_generation=7)
+
+        intent = core.parent / storage.OWNERSHIP_INTENT
+        with mock.patch.object(handoff, "_ownership_call", side_effect=native):
+            with mock.patch.object(handoff, "_ownership_event", side_effect=OSError("receipt failure")):
+                with self.assertRaises(OSError):
+                    release()
+            state["package_id"] = "unrelated"
+            with self.assertRaisesRegex(handoff.ContractError, "no longer current"):
+                release()
+            self.assertTrue(intent.exists())
+            state.update(restored)
+            result = release()
+        self.assertEqual(result["ownership"]["status"], "release_observed")
+        self.assertEqual(result["ownership"]["generation"], 8)
+        self.assertEqual(mutations, ["release"])
+        self.assertFalse(intent.exists())
+
     def test_current_prompt_is_validated_before_retention(self):
         self.core.with_name("session-handoff-prompt.md").write_bytes(b"\xff")
         with self.assertRaisesRegex(handoff.ContractError, "prompt is unreadable"):
