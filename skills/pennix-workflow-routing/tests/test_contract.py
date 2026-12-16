@@ -116,7 +116,7 @@ class WorkflowRoutingContractTest(unittest.TestCase):
 
     def test_collaboration_routes_keep_current_contract_and_two_native_owners(self) -> None:
         content = (SKILL.parent / "references/teamwork-routing.md").read_text(encoding="utf-8")
-        self.assertIn("「Trellis 团队协作」的只读工作包", content)
+        self.assertIn("「Trellis 小队」的只读工作包", content)
         self.assertIn("「Paseo 协作」的实施工作包", content)
         self.assertIn("历史执行记录与恢复摘要不授予派发权限", content)
         self.assertIn("不得改用宿主原生代理或裸 CLI 进程", content)

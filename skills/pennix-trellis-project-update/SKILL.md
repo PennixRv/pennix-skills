@@ -84,7 +84,7 @@ test -f PATH.new && test ! -L PATH.new && cmp -s -- PATH PATH.new && rm -- PATH.
 
 删除不同的 sidecar 必须有精确的拒绝记录和授权。不得使用宽泛的 `find ... -delete`、递归清理或未审查命令删除 `.new` 文件。
 
-bundled native workflow 定义五个业务阶段，任务按实际阶段路线执行。「Trellis 团队成员」按只读工作包返回报告；「Paseo 协作者」仅在「任务实施与测试验证阶段」执行已获授权的完整工作包，由主 Agent 集成和接受。不使用宿主原生子代理或独立 CLI 启动路径恢复旧执行模型，历史记录和恢复摘要不扩大授权。
+bundled native workflow 定义五个业务阶段，任务按实际阶段路线执行。「Trellis 队员」按只读工作包返回报告；「Paseo 协作者」仅在「任务实施与测试验证阶段」执行已获授权的完整工作包，由主 Agent 集成和接受。不使用宿主原生子代理或独立 CLI 启动路径恢复旧执行模型，历史记录和恢复摘要不扩大授权。
 
 ## 完成核验
 

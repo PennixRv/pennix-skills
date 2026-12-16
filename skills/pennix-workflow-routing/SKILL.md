@@ -11,7 +11,7 @@ description: "跨组件职责、辅助方法组合或五阶段衔接不清时，
 
 ## 业务场景与方法组合
 
-先核对当前角色，再采用下文方法。「Trellis 团队协作」("Trellis Teamwork") 的「Trellis 团队成员」("Trellis teammate") 承接明确的只读研究、审查或验证工作包；「Paseo 协作」("Paseo Collaboration") 的「Paseo 协作者」("Paseo Collaborator") 仅承接主 Agent 在「任务实施与测试验证阶段」已授权的工作包。会话、工作树和尝试各指其原生对象，接口标识保持不变；其他正式用词按需查阅 `trellis-meta` 的术语索引。
+先核对当前角色，再采用下文方法。「Trellis 小队」("Trellis Teamwork") 的「Trellis 队员」("Trellis teammate") 承接明确的只读研究、审查或验证工作包；「Paseo 协作」("Paseo Collaboration") 的「Paseo 协作者」("Paseo Collaborator") 仅承接主 Agent 在「任务实施与测试验证阶段」已授权的工作包。会话、工作树和尝试各指其原生对象，接口标识保持不变；其他正式用词按需查阅 `trellis-meta` 的术语索引。
 
 两类执行者均不直接询问用户、不代答，也不把用户提问工具列为必需能力；缺项、范围外选择或冲突按各自原生合同返回限制、`unresolved` 或 `blocked`，由主 Agent 先补证或调整分工，确需用户决定时再询问。读取通用方法不改变角色范围。团队成员只写指定报告；获准的 Paseo 协作者可在工作包内修改、测试和提交，最终接受、集成与收尾仍由主 Agent 或任务所有者负责。
 

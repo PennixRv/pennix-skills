@@ -30,7 +30,7 @@ class TrellisProjectUpdateContractTest(unittest.TestCase):
             "pennix-trellis-asset-check",
             "$pennix-decision-grill",
             "任务按实际阶段路线执行",
-            "「Trellis 团队成员」",
+            "「Trellis 队员」",
             "「Paseo 协作者」",
             "不可变引用",
             "`.trellis/workflow.md.new`",
