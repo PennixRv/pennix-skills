@@ -24,10 +24,10 @@ pennix config init
 pennix config edit       # 有 TTY 时使用中文全屏菜单
 pennix config check      # 无 TTY 或 CI 使用已保存配置
 pennix plan              # 只读生成动作计划
-pennix apply             # 按计划执行
 pennix status
-pennix check
 ```
+
+`pennix plan` 供审阅，不会把这份预览冻结给普通 `apply`。只有配置、实际目标和写入范围已确认时，才另行执行 `pennix apply` 或相应定向入口。普通 `apply` 会重新读取输入并计算动作；需要绑定固定候选时遵守对应原生预览、确认、事务及重入合同。`pennix check` 的功能探测可能访问真实服务，不作为默认只读盘点。
 
 已有工具先按当前 `pennix --help` 核对能力，再用 `pennix updates --json` 审阅工具、
 已选组件和完整系统升级影响。工具自身用 `pennix tool update` 升级，切换后以新进程

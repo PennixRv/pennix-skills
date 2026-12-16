@@ -22,11 +22,15 @@ class ChainTests(unittest.TestCase):
             (root / "nested/AGENTS.md").write_text("shadowed")
             (cwd / "AGENTS.override.md").write_text(" \n")
             (cwd / "TEAM.md").write_text("fallback")
-            result = module.inspect_chain(cwd, user, root, ("TEAM.md", "SECOND.md"), config_confirmed=True)
+            result = module.inspect_chain(cwd, user, root, ("TEAM.md", "SECOND.md"), max_bytes=12,
+                                          config_confirmed=True)
             self.assertEqual([Path(x["path"]).name for x in result["layers"]],
-                             ["AGENTS.md", "AGENTS.md", "AGENTS.override.md", "TEAM.md"])
+                             ["AGENTS.md", "AGENTS.md", "AGENTS.override.md", "AGENTS.override.md"])
             self.assertEqual(result["layers"][2]["shadowed"], [str(root / "nested/AGENTS.md")])
             self.assertFalse(result["host_loaded"])
+            self.assertEqual(result["layers"][3]["status"], "budget-exhausted")
+            self.assertEqual(result["layers"][3]["shadowed"], [str(cwd / "TEAM.md")])
+            self.assertEqual(result["remaining_bytes"], 0)
 
     def test_budget_utf8_and_exact_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -47,8 +51,9 @@ class ChainTests(unittest.TestCase):
             (cwd / "AGENTS.override.md").write_bytes(b"\xff")
             result = module.inspect_chain(cwd, root / "user", config_confirmed=True)
             self.assertEqual(len(result["layers"]), 2)
-            self.assertEqual(result["layers"][1]["status"], "unknown")
-            self.assertEqual(result["status"], "unknown")
+            self.assertEqual(result["layers"][1]["status"], "candidate")
+            self.assertTrue(result["layers"][1]["lossy_utf8"])
+            self.assertEqual(result["status"], "candidate")
 
     def test_invalid_roots_and_fallback_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:

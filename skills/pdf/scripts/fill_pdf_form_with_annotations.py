@@ -1,3 +1,5 @@
+"""Locally modified: refuse to overwrite an existing output PDF."""
+
 import json
 import sys
 
@@ -89,7 +91,7 @@ def fill_pdf_form(input_pdf_path, fields_json_path, output_pdf_path):
         annotations.append(annotation)
         writer.add_annotation(page_number=page_num - 1, annotation=annotation)
         
-    with open(output_pdf_path, "wb") as output:
+    with open(output_pdf_path, "xb") as output:
         writer.write(output)
     
     print(f"Successfully filled PDF form and saved to {output_pdf_path}")

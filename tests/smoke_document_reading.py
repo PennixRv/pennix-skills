@@ -3,9 +3,9 @@
 Creates synthetic fixtures under a new temporary directory; never reads user files.
 """
 import argparse
-import hashlib
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -17,17 +17,22 @@ import pdfplumber
 from pdf2image import convert_from_path
 from pptx import Presentation
 from pptx.util import Inches
-from pypdf import PdfReader
+from pypdf import PdfReader, PdfWriter
+from pypdf.generic import ArrayObject, DictionaryObject, NameObject, RectangleObject, TextStringObject
 import pytesseract
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def run(args):
-    result = subprocess.run([str(x) for x in args], capture_output=True, text=True, timeout=90)
+    result = command(args)
     if result.returncode:
         raise RuntimeError(f"{args[0]} failed: {result.stderr}")
     return result.stdout
+
+
+def command(args):
+    return subprocess.run([str(x) for x in args], capture_output=True, text=True, timeout=90)
 
 
 def convert(source, kind, directory, skill="docx"):
@@ -84,6 +89,95 @@ def fixtures(directory):
     return word, excel, powerpoint
 
 
+def verify_write_boundaries(directory, word, excel, pdf):
+    revised, accepted = directory / "revised.docx", directory / "accepted.docx"
+    with zipfile.ZipFile(word) as source, zipfile.ZipFile(revised, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "word/document.xml":
+                revision = (
+                    b'<w:p><w:del w:id="1" w:author="Fixture"><w:r>'
+                    b'<w:delText>PRIVATE_DELETED</w:delText></w:r></w:del>'
+                    b'<w:ins w:id="2" w:author="Fixture"><w:r>'
+                    b'<w:t>PUBLIC_INSERTED</w:t></w:r></w:ins></w:p>'
+                )
+                data = data.replace(b"<w:sectPr>", revision + b"<w:sectPr>", 1)
+            target.writestr(name, data)
+    before = revised.read_bytes()
+    run([sys.executable, ROOT / "skills/docx/scripts/accept_changes.py", revised, accepted])
+    with zipfile.ZipFile(accepted) as output:
+        document = output.read("word/document.xml")
+    assert b"PUBLIC_INSERTED" in document and b"PRIVATE_DELETED" not in document
+    assert revised.read_bytes() == before
+
+    # Exercise the same network namespace boundary the document commands use.
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        sys.path.insert(0, str(ROOT / "skills/docx/scripts"))
+        from office.soffice import isolated_office
+        with tempfile.TemporaryDirectory(dir=directory) as sandbox:
+            check = isolated_office(Path(sandbox), [
+                "/usr/bin/python3", "-I", "-c",
+                "import socket, sys\n"
+                "try: socket.create_connection(('127.0.0.1', int(sys.argv[1])), timeout=1)\n"
+                "except OSError: sys.exit(0)\n"
+                "sys.exit(1)\n", str(port),
+            ], capture_output=True, text=True, timeout=5)
+        assert check.returncode == 0, check.stderr
+
+    recalculated = directory / "recalculated.xlsx"
+    workbook = load_workbook(excel)
+    workbook["汇总"]["A5"] = "=1/0"
+    workbook["汇总"]["A6"] = "ordinary #N/A text"
+    workbook.save(recalculated)
+    workbook.close()
+    with zipfile.ZipFile(recalculated, "a") as bundle:
+        bundle.writestr("customXml/local-fixture.xml", "<fixture/>")
+    report = json.loads(run([sys.executable, ROOT / "skills/xlsx/scripts/recalc.py", recalculated]))
+    assert (report["status"], report["total_errors"], report["total_formulas"]) == ("errors_found", 1, 3), report
+    formulas = load_workbook(recalculated, data_only=False, read_only=True)
+    values = load_workbook(recalculated, data_only=True, read_only=True)
+    assert formulas["汇总"]["A4"].value == "=A3*2"
+    assert values["汇总"]["A4"].value == 10 and values["汇总"]["A6"].value == "ordinary #N/A text"
+    formulas.close()
+    values.close()
+    with zipfile.ZipFile(recalculated) as bundle:
+        assert bundle.read("customXml/local-fixture.xml") == b"<fixture/>"
+
+    form = directory / "form.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=300, height=300)
+    field = DictionaryObject({
+        NameObject("/Subtype"): NameObject("/Widget"), NameObject("/FT"): NameObject("/Tx"),
+        NameObject("/T"): TextStringObject("Example"), NameObject("/Rect"): RectangleObject([20, 20, 200, 50]),
+    })
+    annotation = writer.add_annotation(0, field).indirect_reference
+    writer.root_object[NameObject("/AcroForm")] = DictionaryObject({NameObject("/Fields"): ArrayObject([annotation])})
+    writer.write(form)
+    scripts = ROOT / "skills/pdf/scripts"
+    assert "has fillable" in run([sys.executable, scripts / "check_fillable_fields.py", form])
+    assert "does not have fillable" in run([sys.executable, scripts / "check_fillable_fields.py", pdf])
+    fields, filled = directory / "fields.json", directory / "filled.pdf"
+    fields.write_text(json.dumps([{"field_id": "Example", "page": 1, "value": "Test"}]))
+    fill = [sys.executable, scripts / "fill_fillable_fields.py", form, fields, filled]
+    run(fill)
+    assert PdfReader(filled).get_fields()["Example"].value == "Test"
+    filled_before = filled.read_bytes()
+    assert command(fill).returncode == 1 and filled.read_bytes() == filled_before
+    stale = directory / "form-page" / "page_2.png"
+    before = stale.read_bytes()
+    result = command([sys.executable, scripts / "convert_pdf_to_images.py", pdf, stale.parent])
+    assert result.returncode == 1 and "already exists" in result.stderr and stale.read_bytes() == before
+    boxes = directory / "boxes.json"
+    boxes.write_text(json.dumps({"form_fields": [{"page_number": 1, "description": "example",
+                                                 "label_bounding_box": [0, 0, 30, 20],
+                                                 "entry_bounding_box": [10, 10, 40, 30]}]}))
+    result = command([sys.executable, scripts / "check_bounding_boxes.py", boxes])
+    assert result.returncode == 1 and "intersection" in result.stdout
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", required=True)
@@ -93,7 +187,7 @@ def main():
         parser.error("output must be a new directory below the system temporary directory")
     directory.mkdir(parents=True, mode=0o700)
     originals = fixtures(directory)
-    before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in originals}
+    before = {p: p.read_bytes() for p in originals}
     word, excel, powerpoint = originals
     text = run(["pandoc", "-t", "markdown", word])
     assert "文档阅读测试" in text and "Alpha" in text and "5" in text
@@ -119,19 +213,35 @@ def main():
     assert len(pages) == 2 and min(pages[0].size) > 500
     slide_pdf = convert(powerpoint, "pdf", directory / "slides", "pptx")
     assert len(convert_from_path(slide_pdf, dpi=60)) == 2
+    template = directory / "sample.potx"
+    with zipfile.ZipFile(powerpoint) as source, zipfile.ZipFile(template, "w") as target:
+        for name in source.namelist():
+            data = source.read(name)
+            if name == "[Content_Types].xml":
+                data = data.replace(b"presentationml.presentation.main+xml",
+                                    b"presentationml.template.main+xml")
+            target.writestr(name, data)
+    for deck in (powerpoint, template):
+        data = json.loads(run([sys.executable, ROOT / "skills/pptx/scripts/slide_text.py", deck]))
+        assert any("Overview" in row for row in data[0]["text"])
+        assert any("Note 2" in row for row in data[1]["notes"])
+    pages_dir = directory / "form-page"
+    run([sys.executable, ROOT / "skills/pdf/scripts/convert_pdf_to_images.py",
+         pdf, pages_dir, "--first-page", "2", "--last-page", "2"])
+    assert [p.name for p in pages_dir.iterdir()] == ["page_2.png"]
     family, font, index = run([
         "fc-match", "-f", "%{family[0]}\t%{file}\t%{index}", "Noto Sans CJK SC",
     ]).split("\t")
     assert family == "Noto Sans CJK SC", f"expected the SC face, got {family}"
     image = Image.new("RGB", (1800, 500), "white")
-    fixture_text = "文档阅读测试 OCR 123"
+    fixture_text = "文档阅读 OCR 123"
     ImageDraw.Draw(image).text((80, 120), fixture_text, fill="black", font=ImageFont.truetype(font, 88, index=int(index)))
     scan = directory / "scan.pdf"
     image.save(scan, "PDF", resolution=180)
     assert not (PdfReader(scan).pages[0].extract_text() or "").strip()
-    # The English-first model order recognizes this bilingual fixture, not every scan.
-    ocr = pytesseract.image_to_string(convert_from_path(scan, dpi=180)[0], lang="eng+chi_sim")
-    assert "".join(ocr.split()) == "".join(fixture_text.split()), ocr
+    ocr = pytesseract.image_to_string(convert_from_path(scan, dpi=180)[0], lang="chi_sim+eng", timeout=60)
+    ocr_text = "".join(ocr.split())
+    assert ocr_text == "".join(fixture_text.split()), ocr
     for source, legacy, modern, skill in ((word, "doc:MS Word 97", "docx", "docx"),
                                            (powerpoint, "ppt:MS PowerPoint 97", "pptx", "pptx"),
                                            (excel, "xls:MS Excel 97", "xlsx", "xlsx")):
@@ -153,9 +263,13 @@ def main():
         pass
     else:
         raise AssertionError("invalid PDF unexpectedly parsed")
-    assert all(hashlib.sha256(p.read_bytes()).hexdigest() == digest for p, digest in before.items())
+    verify_write_boundaries(directory, word, excel, pdf)
+    assert all(p.read_bytes() == contents for p, contents in before.items())
     print(json.dumps({"status": "passed", "fixtures": str(directory), "originals_unchanged": True, "ocr_text": ocr.strip(),
-                      "checks": ["docx-chinese-table", "xlsx-formulas-cache-missing", "pptx-order-notes", "pdf-pages-table", "chinese-ocr", "office-render", "doc-ppt-xls-conversion", "invalid-pdf"]}, ensure_ascii=False))
+                      "checks": ["docx-chinese-table", "docx-accept-changes", "office-network-isolation",
+                                 "xlsx-formulas-cache-missing", "xlsx-recalc-caches", "pptx-order-notes",
+                                 "pdf-pages-table", "pdf-form-detection-failures", "chinese-ocr",
+                                 "office-render", "doc-ppt-xls-conversion", "invalid-pdf"]}, ensure_ascii=False))
 
 
 if __name__ == "__main__":

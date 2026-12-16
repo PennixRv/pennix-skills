@@ -10,7 +10,7 @@ Windsurf Code Search 当前由外部模型规划有界本地文本搜索、文�
 
 ## 路由
 
-1. 有路径、文件名、字面量、配置或日志线索时，先在 Context Mode 内精确读取／匹配；“本地工具”不等于原生 shell。
+1. 要核对路径、文件名、字面量、配置或日志原文时，选有权限的本地精确读／匹配入口；结构和影响问题走下一条。
 2. 有符号／模块线索，需要调用者、被调用者、结构、关系或影响分析时，优先已批准且可用的 CodeGraph。
 3. 定位含义、目标和允许范围已明确但没有有效代码锚点时，可直接使用本 Skill，不强制先做 rg／图探测。只知道项目范围不算代码锚点；含义或范围仍不清楚时先澄清。
 4. 有锚点的本地证据已核验仍不能定位时，先看是否还有可用锚点；没有且仍需语义候选才进入本 Skill。一次图未命中不触发机械外部后备。
@@ -19,11 +19,11 @@ Windsurf Code Search 当前由外部模型规划有界本地文本搜索、文�
 
 ## 调用
 
-调用前读取 [references/script-contract.md](references/script-contract.md)，核对参数、凭据访问、资源限制和结果覆盖范围。普通调用使用 Pennix 集合提供的受管 PATH 命令；链接安装与冲突处理由 `$pennix-component-lifecycle` 负责，本 Skill 不创建链接。
+调用前读取 [references/script-contract.md](references/script-contract.md)，核对参数、凭据访问、资源限制和结果覆盖范围。只有已有明确授权覆盖 Windsurf 外部服务、当前规范目录及查询内容时，才能执行向外发送的搜索；已安装、根目录可读、授权“搜索”或隐式选中本 Skill 均不能代替这项授权。授权不明、范围不匹配或要求不外送时，改用本地检索，不试探凭据或搜索端点。普通调用用 Pennix 集合提供的受管 PATH 命令；安装由 `$pennix-component-lifecycle` 负责。
 
 提供一个已存在的明确项目目录和一个有范围的自然语言查询：
 
-真实非交互 CLI 默认由 Context Mode 执行；保留 cwd、退出码和完整结构化回执，不模拟 MCP 或自行读取凭据。
+用当前可用且获准的原生调用入口，按需用 Context Mode 处理大输出。保留 cwd、退出码和完整结构化回执，不模拟 MCP 或自行读取凭据。
 
 ```bash
 windsurf-code-search \
@@ -31,7 +31,7 @@ windsurf-code-search \
   --query "Where is the legacy import flow implemented?"
 ```
 
-唯一可选控制项是有范围的 `--max-results`、可重复且只能相加的相对 `--deny` 模式和 `--no-external`。命令先接受明确的 `WINDSURF_API_KEY`。仅 Linux 或 WSL 下，缺少明确密钥时才可以通过包所有者提供的、有范围的无 Shell 辅助程序使用当前用户的 Devin CLI 登录。辅助程序固定凭据路径，拒绝符号链接、超大文件、未知字段和不支持值，不扫描桌面状态。
+唯一可选控制项是有范围的 `--max-results`、可重复且只能相加的相对 `--deny` 模式和 `--no-external`。Linux 或 WSL 上，适用时由包提供的有界辅助程序使用当前用户的 Devin CLI 登录。它核对固定路径、符号链接、大小及受支持的凭据字段和值，不扫描桌面状态。
 
 所有者配置路径可通过 `configure` 和 `config-doctor` 使用；它是私有、原子和脱敏的。运行时优先级是明确环境变量、所有者配置、Devin 登录。命令不输出密钥、不持久化提示词或响应，也不输出远程原始错误。不要把凭据复制到所有者配置命令之外的文件、命令历史、日志或提交。调用方必须阻止所有凭据访问和远程搜索时使用 `--no-external`。
 

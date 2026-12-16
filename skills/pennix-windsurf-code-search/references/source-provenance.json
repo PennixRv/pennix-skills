@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "package": "@pennixrv/windsurf-code-search@0.1.20",
+  "package": "@pennixrv/windsurf-code-search@0.1.21",
   "source_repository": "https://github.com/PennixRv/windsurf-code-search",
   "upstream": {
     "repository": "https://github.com/oulkurt/fast-context-skill",
@@ -28,12 +28,12 @@
   ],
   "classification": "public-runtime-projection",
   "runtime_file_sha256": {
-    "SKILL.md": "da893482391557d27c392521d0425929c0f2f2fd4423cfab6a42e57440c2089d",
-    "README.md": "fee1ae2c9e2b283a0f7e002ee29aece2474fa265a392fa396b3de1c82b299af8",
+    "SKILL.md": "08b11d4c7171b777a01e8ca8792fb2665d1f06fb6bb0c8220fcb339fab2986a8",
+    "README.md": "1bc8e71b5c8f2892df080c7b64bcce02b75823c09bc4ab31ff357888cf4fd43a",
     "NOTICE.md": "cc25264b880d726f158bfa046bfdbe6871adb2ad86ebad3ecacad1f68410d61f",
     "LICENSE": "bb9a2ce78d8b8ca19db1bb4ddc68b02aa1959487d28fc472d8414ede53cc3df1",
-    "references/script-contract.md": "c0ac705926653406dbd4f2e30507cb86a80d9698700034cc804171838aea573c",
-    "agents/openai.yaml": "b23ecdefb80a7fc504d203b04d2f203fa703f1f6f3ae2622ce128be098e8b95c",
+    "references/script-contract.md": "a3f5a9d3b5008ed1a9894c2cf5e1f667e887da80b24536bad7d4bb22c3f967da",
+    "agents/openai.yaml": "87bc8bbbe224a1438e26f8c68f54802ae21310c5494264af0341adde65b57fad",
     "bin/windsurf-code-search": "5cc2f8088819f93f8d83ba174acb7e202d0ddcc99c7d55922bfb07ab1be98569",
     "scripts/windsurf-code-search.mjs": "e540b15e8f63c4bcf6d8ebab1422202b362c92b3c5b3a533285acb186a1d04d7",
     "scripts/lib/LICENSE.fast-context-mcp": "06dcddbb6908a0c6dd4a9e8ec822eea41d5a460a53089fecccc8a68049e99241",

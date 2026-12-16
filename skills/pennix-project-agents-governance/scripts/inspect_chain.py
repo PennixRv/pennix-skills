@@ -29,7 +29,6 @@ def inspect_chain(cwd: Path, codex_home: Path, project_root: Path | None = None,
         directories.append(directories[-1] / part)
     layers = []
     remaining = max_bytes
-    included = False
     unknown = not config_confirmed
     for scope, directory, names in [("user", codex_home.absolute(), ("AGENTS.override.md", "AGENTS.md")),
                                     *(("project", d, tuple(dict.fromkeys(("AGENTS.override.md", "AGENTS.md", *fallbacks)))) for d in directories)]:
@@ -38,30 +37,35 @@ def inspect_chain(cwd: Path, codex_home: Path, project_root: Path | None = None,
             file = directory / name
             try:
                 data = file.read_bytes()
-                text = data.decode("utf-8")
+                text = data.decode("utf-8", errors="replace")
             except FileNotFoundError:
                 layer["candidates"].append({"path": str(file), "status": "absent"})
                 continue
-            except (OSError, UnicodeError):
-                layer.update(status="unknown", path=str(file), reason="unreadable-or-invalid-utf8")
+            except IsADirectoryError:
+                layer["candidates"].append({"path": str(file), "status": "not-a-file"})
+                continue
+            except OSError:
+                layer.update(status="unknown", path=str(file), reason="unreadable")
                 unknown = True
                 break
-            if not text.strip():
+            if scope == "user" and not text.strip():
                 layer["candidates"].append({"path": str(file), "status": "empty"})
                 continue
-            separator = 2 if included else 0
-            admitted = min(len(data), max(0, remaining - separator))
-            remaining = max(0, remaining - separator - admitted)
-            included = included or admitted > 0
-            layer.update(status="candidate", path=str(file), bytes=len(data), budgeted_bytes=admitted,
-                         truncated=admitted < len(data),
+            admitted = len(data) if scope == "user" else min(len(data), remaining)
+            budgeted_text = data[:admitted].decode("utf-8", errors="replace")
+            if scope == "project" and budgeted_text.strip():
+                remaining -= admitted
+            status = "candidate" if budgeted_text.strip() else "budget-exhausted" if len(data) and admitted == 0 else "empty"
+            layer.update(status=status, path=str(file), bytes=len(data), budgeted_bytes=admitted,
+                         truncated=admitted < len(data), consumes_project_budget=scope == "project" and bool(budgeted_text.strip()),
+                         lossy_utf8="\ufffd" in budgeted_text,
                          symlink=any(p.is_symlink() for p in (file, *file.parents)),
                          shadowed=[str(directory / n) for n in names[names.index(name) + 1:] if (directory / n).exists()])
             break
         layers.append(layer)
     return {"status": "unknown" if unknown else "candidate", "host_loaded": False,
             "configuration": "confirmed-by-caller" if config_confirmed else "unknown",
-            "budget_basis": "raw-bytes-with-blank-line-separators; host rendering may differ",
+            "budget_basis": "project file bytes only; one local environment; excludes user layer and render separators",
             "max_bytes": max_bytes, "remaining_bytes": remaining, "layers": layers}
 
 

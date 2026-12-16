@@ -408,6 +408,7 @@ def _rollout_descriptor(raw: Dict[str, Optional[str]], history_path: Path) -> tu
     counts = {kind: 0 for kind in HISTORY_TYPES}
     hasher = hashlib.sha256()
     history_bytes = history_chars = 0
+    source_identity = path.stat(follow_symlinks=False)
     with _history_index() as database, history_path.open("xb") as output, path.open("rb") as handle:
         os.chmod(history_path, 0o600)
         def keep(kind: str, item: Dict[str, Any]) -> None:
@@ -421,6 +422,13 @@ def _rollout_descriptor(raw: Dict[str, Optional[str]], history_path: Path) -> tu
             counts[kind] += 1
 
         start = os.fstat(handle.fileno())
+        if (start.st_dev, start.st_ino) != (source_identity.st_dev, source_identity.st_ino):
+            raise ContractError("rollout source was replaced before capture")
+        live_id = os.environ.get("CODEX_THREAD_ID")
+        # An explicit offline import can describe a different source; a capture
+        # that claims the active Codex thread must still match the native binding.
+        if live_id and session_id == live_id and resolve_rollout()["path"] != str(path):
+            raise ContractError("rollout source no longer matches the current thread")
         capture_size = start.st_size
         offset = line_number = record_count = event_index = 0
         while offset < capture_size:
@@ -453,6 +461,14 @@ def _rollout_descriptor(raw: Dict[str, Optional[str]], history_path: Path) -> tu
                 raise ContractError("rollout JSONL record is invalid at line %d" % line_number) from exc
             if not isinstance(record, dict):
                 raise ContractError("rollout record is not an object at line %d" % line_number)
+            if record_count == 0 and (record.get("type") == "session_meta" or
+                                      (live_id and session_id == live_id)):
+                meta = record.get("payload")
+                if (record.get("type") != "session_meta" or not isinstance(meta, dict) or
+                        not isinstance(meta.get("id"), str) or not meta["id"] or
+                        (session_id is not None and meta["id"] != session_id)):
+                    raise ContractError("opened rollout session identity does not match capture request")
+                session_id = meta["id"]
             record_count += 1
             if record_count % 256 == 0:
                 database.commit()
@@ -524,7 +540,8 @@ def _rollout_descriptor(raw: Dict[str, Optional[str]], history_path: Path) -> tu
             keep("unknown_span", {"record_type": name, "line": line_number, "byte_start": byte_start, "byte_end": offset})
         capture_end = offset
         end = os.fstat(handle.fileno())
-        if end.st_size < capture_end:
+        current = path.stat(follow_symlinks=False)
+        if end.st_size < capture_size or (end.st_dev, end.st_ino) != (current.st_dev, current.st_ino):
             raise ContractError("rollout source changed while being captured")
         for category, name, n in database.execute("SELECT category,name,n FROM counts ORDER BY category,name"):
             keep("count", {"category": category, "name": name, "count": n})

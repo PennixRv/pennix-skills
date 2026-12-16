@@ -68,7 +68,7 @@ def _run_lifecycle_status(root: Path, handoff: str) -> Mapping[str, Any]:
         receipt = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise PromptError("handoff lifecycle status 返回了无效 JSON") from exc
-    if result.returncode != 0 or not isinstance(receipt, Mapping) or receipt.get("status") not in {"absent", "ready"}:
+    if result.returncode != 0 or not isinstance(receipt, Mapping) or receipt.get("status") != "ready":
         status = receipt.get("status") if isinstance(receipt, Mapping) else None
         raise PromptError("handoff lifecycle 未就绪%s" % (": " + str(status) if status else ""))
     return receipt

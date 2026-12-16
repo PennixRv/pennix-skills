@@ -1,5 +1,8 @@
 """Remove unreferenced files from an unpacked PPTX directory.
 
+Locally modified: validate the presentation's slide list and relationships
+before removing anything, independently of XML prefixes.
+
 Usage: python clean.py <unpacked_dir>
 
 Example:
@@ -15,49 +18,16 @@ This script removes:
 - Content-Type overrides for deleted files
 """
 
-import posixpath
-import re
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
 
+from defusedxml.common import DefusedXmlException
 import defusedxml.minidom
 
-from office.helpers import SLIDE_REL_TYPE, opc_target, rels_source_part
-
-
-def _slide_rids(pres_rels_path: Path, unpacked_dir: Path) -> dict[str, str]:
-    source_part = rels_source_part(pres_rels_path, unpacked_dir)
-    rels_dom = defusedxml.minidom.parse(str(pres_rels_path))
-
-    rids: dict[str, str] = {}
-    for rel in rels_dom.getElementsByTagName("Relationship"):
-        if rel.getAttribute("Type") != SLIDE_REL_TYPE:
-            continue
-        part = opc_target(
-            rel.getAttribute("Target"), source_part, rel.getAttribute("TargetMode")
-        )
-        if part is not None:
-            rids[rel.getAttribute("Id")] = part
-    return rids
-
-
-def get_slides_in_sldidlst(unpacked_dir: Path) -> set[str]:
-    pres_path = unpacked_dir / "ppt" / "presentation.xml"
-    pres_rels_path = unpacked_dir / "ppt" / "_rels" / "presentation.xml.rels"
-
-    if not pres_path.exists() or not pres_rels_path.exists():
-        return set()
-
-    rid_to_slide = _slide_rids(pres_rels_path, unpacked_dir)
-
-    pres_content = pres_path.read_text(encoding="utf-8")
-    referenced_rids = set(re.findall(r'<p:sldId[^>]*r:id="([^"]+)"', pres_content))
-
-    return {
-        posixpath.basename(rid_to_slide[rid])
-        for rid in referenced_rids
-        if rid in rid_to_slide
-    }
+from office.helpers import (
+    PACKAGE_REL_NS, listed_slide_parts, opc_target, presentation_slide_relationships, rels_source_part,
+)
 
 
 class RefusedToClean(Exception):
@@ -72,27 +42,18 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
     if not slides_dir.exists():
         return []
 
-    referenced_slides = get_slides_in_sldidlst(unpacked_dir)
     on_disk = sorted(slides_dir.glob("slide*.xml"))
-
-    if on_disk and not any(s.name in referenced_slides for s in on_disk):
-        listed = re.findall(
-            r'<p:sldId[^>]*r:id="([^"]+)"',
-            (unpacked_dir / "ppt" / "presentation.xml").read_text(encoding="utf-8")
-            if (unpacked_dir / "ppt" / "presentation.xml").exists()
-            else "",
-        )
-        if listed:
-            raise RefusedToClean(
-                f"<p:sldIdLst> lists {len(listed)} slide(s) and none of the "
-                f"{len(on_disk)} slide(s) on disk match any of them. Refusing to "
-                f"delete them all — this is a parse failure, not an empty deck."
-            )
-
+    rels_dom = defusedxml.minidom.parse(str(pres_rels_path), forbid_dtd=True)
+    slide_rids = presentation_slide_relationships(rels_dom)
+    referenced_slides = listed_slide_parts(
+        (unpacked_dir / "ppt" / "presentation.xml").read_bytes(),
+        slide_rids, lambda part: (unpacked_dir / part).is_file(),
+    )
+    orphaned = {p.relative_to(unpacked_dir).as_posix() for p in on_disk} - set(referenced_slides)
     removed = []
 
     for slide_file in on_disk:
-        if slide_file.name not in referenced_slides:
+        if slide_file.relative_to(unpacked_dir).as_posix() in orphaned:
             rel_path = slide_file.relative_to(unpacked_dir)
             slide_file.unlink()
             removed.append(str(rel_path))
@@ -103,22 +64,12 @@ def remove_orphaned_slides(unpacked_dir: Path) -> list[str]:
                 removed.append(str(rels_file.relative_to(unpacked_dir)))
 
     if removed and pres_rels_path.exists():
-        rels_dom = defusedxml.minidom.parse(str(pres_rels_path))
-        source_part = rels_source_part(pres_rels_path, unpacked_dir)
         changed = False
 
-        for rel in list(rels_dom.getElementsByTagName("Relationship")):
-            if rel.getAttribute("Type") != SLIDE_REL_TYPE:
-                continue
-            part = opc_target(
-                rel.getAttribute("Target"), source_part, rel.getAttribute("TargetMode")
-            )
-            if part is None:
-                continue
-            if posixpath.basename(part) not in referenced_slides:
-                if rel.parentNode:
-                    rel.parentNode.removeChild(rel)
-                    changed = True
+        for rel in rels_dom.getElementsByTagNameNS(PACKAGE_REL_NS, "Relationship"):
+            if slide_rids.get(rel.getAttribute("Id")) in orphaned:
+                rel.parentNode.removeChild(rel)
+                changed = True
 
         if changed:
             with open(pres_rels_path, "wb") as f:
@@ -148,7 +99,7 @@ def _referenced_by(rels_files, unpacked_dir: Path) -> set:
     for rels_file in rels_files:
         source_part = rels_source_part(rels_file, unpacked_dir)
         dom = defusedxml.minidom.parse(str(rels_file))
-        for rel in dom.getElementsByTagName("Relationship"):
+        for rel in dom.getElementsByTagNameNS(PACKAGE_REL_NS, "Relationship"):
             part = opc_target(
                 rel.getAttribute("Target"), source_part, rel.getAttribute("TargetMode")
             )
@@ -296,9 +247,8 @@ if __name__ == "__main__":
 
     try:
         removed = clean_unused_files(unpacked_dir)
-    except (RefusedToClean, ValueError) as e:
+    except (RefusedToClean, ValueError, OSError, ExpatError, DefusedXmlException) as e:
         print(f"Error: {e}", file=sys.stderr)
-        print("Nothing was deleted.", file=sys.stderr)
         sys.exit(1)
 
     if removed:

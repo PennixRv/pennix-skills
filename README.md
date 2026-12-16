@@ -7,17 +7,7 @@
 
 ## 工作流部署
 
-新机使用 Pennix Lifecycle `v0.3.84` 的发行脚本，再通过 Kconfig 选择并应用组件。这个发行版的 catalog 将 `pennix-skills` 固定到 `0438bef436321646f95b27fe5a2b06a2be914029`，将 `pennix-skills-extra` 固定到 `95360509a79e88cb3caf3ea0d2c0e862f27e6528`。复现此组合时，使用同一发行版，不用两个集合的默认分支代替固定提交。
-
-```bash
-(
-  bootstrap=$(mktemp -t pennix-bootstrap.XXXXXX) || exit
-  trap 'rm -f -- "$bootstrap"' EXIT
-  curl --proto '=https' --tlsv1.2 -fsSLo "$bootstrap" https://github.com/PennixRv/pennix-lifecycle/releases/download/v0.3.84/bootstrap.sh &&
-    printf '%s  %s\n' 15d4dd056eb81d471337dfa1f134fdede570241c8ec02d2a3268f4d00b85cfde "$bootstrap" | sha256sum -c - &&
-    bash "$bootstrap" install --release v0.3.84
-)
-```
+新机按 [Pennix Lifecycle 的原生安装说明](https://github.com/PennixRv/pennix-lifecycle#readme) 选择已验收的正式发行，核验该发行的 `bootstrap.sh`，并把同一标签显式传给 `--release`。以该版本的 catalog 固定 Skill 集合提交，不使用集合默认分支代替。需要 `pennix-agent-scratch` 时，同时确认所选发行物的主集合含此 Skill，并由 `pennix scratch --help` 核对对应 Lifecycle 入口。
 
 安装成功后，再初始化并应用配置：
 

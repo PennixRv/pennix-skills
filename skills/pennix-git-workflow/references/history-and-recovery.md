@@ -1,6 +1,6 @@
 # Git 历史与恢复
 
-**分支同步。** 先用完整引用确认两端，例如 `refs/heads/main` 和 `refs/remotes/origin/main`。仍需核验服务器时，对已识别的远端和完整引用使用只读 `git ls-remote`；注意本地跟踪引用不一定等于服务器当前值。用 `git rev-list --left-right --count <left>...<right>` 和对应的提交列表说明差异方向，区分可快进、已经包含与分叉。标注引用未核实时的限制，不以强推收敛分叉。
+**分支同步。** 先用完整引用确认两端，例如 `refs/heads/main` 和 `refs/remotes/origin/main`。仍需核验服务器时，对已识别的远端和完整引用使用只读 `git ls-remote --exit-code <remote> <完整引用>`，核对返回行及引用；未加 `--exit-code` 时无匹配也可退出 0。本地跟踪引用不一定等于服务器当前值。用 `git rev-list --left-right --count <left>...<right>` 和提交列表区分可快进、已经包含与分叉。不以强推收敛分叉。
 
 **定位引入提交。** 先找可复现且可区分好坏的检查，再确认已知好、坏点及目标历史。已有可靠证据时优先用历史和精确搜索。`git bisect` 会改变检出的提交；只在用户和项目规则允许的工作树内启动，记录起点，结束时核验恢复，不替用户自行建工作树。应用故障根因用 `diagnosing-bugs`，Git 只帮助缩小范围。
 

@@ -7,6 +7,8 @@ import urllib.parse
 import zipfile
 from pathlib import Path
 
+import defusedxml.minidom
+
 OOXML_FAMILY = {
     ".docx": "docx",
     ".dotx": "docx",
@@ -19,6 +21,61 @@ OOXML_FAMILY = {
 _SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
 
 SLIDE_REL_TYPE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+PRESENTATION_REL_NS = {
+    "http://schemas.openxmlformats.org/presentationml/2006/main":
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+    "http://purl.oclc.org/ooxml/presentationml/main":
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+}
+PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+SLIDE_REL_TYPES = {namespace + "/slide" for namespace in PRESENTATION_REL_NS.values()}
+
+
+def presentation_slide_relationships(rels_dom) -> dict[str, str]:
+    """Local adaptation: resolve slide relationships without relying on XML prefixes."""
+    root = rels_dom.documentElement
+    if (root.namespaceURI, root.localName) != (PACKAGE_REL_NS, "Relationships"):
+        raise ValueError("invalid presentation relationships")
+    rids = {}
+    seen = set()
+    for rel in root.getElementsByTagNameNS(PACKAGE_REL_NS, "Relationship"):
+        rid = rel.getAttribute("Id")
+        if not rid or rid in seen:
+            raise ValueError("missing or duplicate presentation relationship ID")
+        seen.add(rid)
+        if rel.getAttribute("Type") in SLIDE_REL_TYPES:
+            part = opc_target(rel.getAttribute("Target"), "ppt/presentation.xml",
+                              rel.getAttribute("TargetMode"))
+            if part is not None:
+                rids[rid] = part
+    return rids
+
+
+def listed_slide_parts(presentation_xml, slide_rids, part_exists) -> list[str]:
+    """Local adaptation: verify every listed slide and preserve presentation order."""
+    root = defusedxml.minidom.parseString(presentation_xml, forbid_dtd=True).documentElement
+    ns = root.namespaceURI
+    if root.localName != "presentation" or ns not in PRESENTATION_REL_NS:
+        raise ValueError("unrecognized presentation XML")
+    lists = [child for child in root.childNodes if child.localName == "sldIdLst"]
+    if len(lists) > 1 or (lists and lists[0].namespaceURI != ns):
+        raise ValueError("invalid presentation slide list")
+    if not lists:
+        return []
+    parts = []
+    seen = set()
+    for item in lists[0].childNodes:
+        if item.nodeType != item.ELEMENT_NODE:
+            continue
+        if item.localName != "sldId" or item.namespaceURI != ns:
+            raise ValueError("unrecognized slide list entry")
+        rid = item.getAttributeNS(PRESENTATION_REL_NS[ns], "id")
+        part = slide_rids.get(rid)
+        if part is None or part in seen or not part_exists(part):
+            raise ValueError(f"missing, duplicate or unresolved slide: {rid!r}")
+        parts.append(part)
+        seen.add(part)
+    return parts
 
 
 def opc_target(target: str, source_part: str, target_mode: str = "") -> str | None:

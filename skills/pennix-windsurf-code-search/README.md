@@ -114,10 +114,10 @@ the final same-version range check.
 
 Successful JSON uses `status: "complete"` or `status: "truncated"` and includes
 local `coverage` counts, fixed reasons, and continuation information when
-available. `complete` means the search exhausted the paths that PathGuard was
-allowed to inspect within the named limits. It does not include denied paths
-and does not prove semantic correctness or unrestricted whole-repository
-coverage. `truncated` means the returned candidates may be incomplete; it is
+available. `complete` means this bounded call reached a valid final answer
+without a recorded truncation. An answer can arrive before the allowed paths
+are exhausted; this is not a repository coverage or correctness claim.
+`truncated` means the returned candidates may be incomplete; it is
 never rendered as a conclusive `(no matches)` result.
 
 An empty candidate list, even with `status: "complete"`, means only that this

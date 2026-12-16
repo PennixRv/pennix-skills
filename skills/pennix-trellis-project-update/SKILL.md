@@ -34,13 +34,13 @@ trellis update --dry-run
 trellis update --create-new
 ```
 
-它允许当前 fork 更新安全文件和新增模板文件，并为已修改模板写入 `.new` 候选。逐个按当前已授权合同审查候选。只有当前方案明确选择保留全部已修改文件而不生成候选时，才使用 `--skip-all`：
+这是写入动作。先独立审查 `--dry-run` 中的刷新、创建、退役／迁移及拟写入的 `.new` 路径；已有 `.new` 可能被覆盖，先核对其归属并保全仍需要的内容。然后按授权范围执行，从原生回执逐项核对安全更新和新候选。只有明确选择保留所有冲突的活动文件且不生成候选时，才使用 `--skip-all`：
 
 ```bash
 trellis update --skip-all
 ```
 
-不要默认使用 `--force`；只有活动任务点名了精确文件和决策时才使用。只有验收明确包含原生迁移时才使用 `--migrate`，因为迁移可能重命名或删除弃用文件。不得手改 `.trellis/.template-hashes.json` 来消除冲突。
+不要默认使用 `--force`。它可能影响整批，不是指定文件的覆盖开关。仅当预览中的全部影响均经授权且现场仍匹配时使用；单文件冲突优先按其候选单独处置。只有验收明确包含原生迁移时才使用 `--migrate`。不得手改 `.trellis/.template-hashes.json` 来消除冲突。
 
 通用更新期间保留以下项目或运行态内容：`.trellis/spec/`、`.trellis/tasks/`、`.trellis/workspace/`、`.trellis/.runtime/`、凭据、缓存、日志、数据库和无关用户文件。由原生 Trellis 决定哪些受管平台文件及根目录受管块可以安全刷新。
 

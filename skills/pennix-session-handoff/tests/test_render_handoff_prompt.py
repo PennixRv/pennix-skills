@@ -59,6 +59,7 @@ class RenderHandoffPromptTests(unittest.TestCase):
 
     def test_ready_renderer_emits_short_index_for_already_published_pair(self) -> None:
         relative = self.write()
+        self.make_ready(relative)
         prompt = self.root / Path(relative).with_name("session-handoff-prompt.md")
         before = prompt.read_bytes()
         rendered = self.run_cli(RENDER, "--handoff", relative)
@@ -99,6 +100,7 @@ class RenderHandoffPromptTests(unittest.TestCase):
 
     def test_captured_package_remains_readable_after_source_moves(self) -> None:
         relative = self.write()
+        self.make_ready(relative)
         self.rollout.rename(self.rollout.with_name("archived-rollout.jsonl"))
         rendered = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
@@ -136,6 +138,7 @@ class RenderHandoffPromptTests(unittest.TestCase):
             encoding="utf-8",
         )
         relative = self.write()
+        self.make_ready(relative)
         rendered = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(rendered.returncode, 0, rendered.stderr)
         core = json.loads((self.root / relative).read_text(encoding="utf-8"))
@@ -161,7 +164,9 @@ class RenderHandoffPromptTests(unittest.TestCase):
     def test_renderer_is_idempotent_after_source_becomes_ready(self) -> None:
         relative = self.write()
         prepared_prompt = self.run_cli(RENDER, "--handoff", relative)
-        self.assertEqual(prepared_prompt.returncode, 0, prepared_prompt.stderr)
+        self.assertEqual(prepared_prompt.returncode, 2, prepared_prompt.stderr)
+        self.assertEqual(prepared_prompt.stdout, "")
+        self.assertIn("未就绪: absent", prepared_prompt.stderr)
         self.assertEqual(self.run_cli(HANDOFF, "prepare", "--handoff", relative, "--mode", "core_only").returncode, 0)
         self.assertEqual(self.run_cli(HANDOFF, "seal", "--handoff", relative, "--explicit-user-request").returncode, 0)
         observation = self.root / ".trellis/.runtime/observation.json"
@@ -178,7 +183,7 @@ class RenderHandoffPromptTests(unittest.TestCase):
         self.assertEqual(finalized.returncode, 0, finalized.stderr)
         delivered_prompt = self.run_cli(RENDER, "--handoff", relative)
         self.assertEqual(delivered_prompt.returncode, 0, delivered_prompt.stderr)
-        self.assertEqual(delivered_prompt.stdout, prepared_prompt.stdout)
+        self.assertEqual(delivered_prompt.stdout, self.run_cli(RENDER, "--handoff", relative).stdout)
 
     def test_historical_renderer_never_creates_or_rewrites_the_pair(self) -> None:
         relative = self.write()
@@ -203,13 +208,14 @@ class RenderHandoffPromptTests(unittest.TestCase):
 
     def test_renderer_refuses_a_different_existing_pair(self) -> None:
         relative = self.write()
+        self.make_ready(relative)
         prompt = self.root / Path(relative).with_name("session-handoff-prompt.md")
         prompt.write_text("existing pair\n", encoding="utf-8")
         before = prompt.read_bytes()
         result = self.run_cli(RENDER, "--handoff", relative)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(prompt.read_bytes(), before)
-        self.assertIn("does not match the package digest", result.stderr)
+        self.assertIn("handoff lifecycle 未就绪: recovery_required", result.stderr)
 
     def test_pending_lifecycle_never_emits_prompt(self) -> None:
         relative = self.write()
@@ -222,6 +228,11 @@ class RenderHandoffPromptTests(unittest.TestCase):
         self.assertEqual(rendered.stdout, "")
         self.assertEqual(prompt.read_bytes(), before)
         self.assertIn("handoff lifecycle 未就绪: pending", rendered.stderr)
+
+    def make_ready(self, relative):
+        for args in (("prepare", "--mode", "core_only"), ("seal", "--explicit-user-request")):
+            result = self.run_cli(HANDOFF, *args, "--handoff", relative)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 interface:
   display_name: "Windsurf Code Search"
   short_description: "对含义和范围明确但无有效代码锚点的定位发现语义候选，保留外部边界和本地核验"
-  default_prompt: "使用 $pennix-windsurf-code-search 在明确允许范围内定位没有有效代码锚点的业务或旧行为；先读脚本合同，由 Context Mode 承载真实 CLI 并核验候选。"
+  default_prompt: "使用 $pennix-windsurf-code-search 定位没有有效代码锚点的业务或旧行为；明确授权已覆盖 Windsurf 外部服务和目标目录才调用。否则走本地，按实际源码核验候选。"
 
 policy:
   allow_implicit_invocation: true

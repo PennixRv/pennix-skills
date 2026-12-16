@@ -1,5 +1,7 @@
 # PDF Processing Advanced Reference
 
+Local adaptation of the Anthropic Skill; see [UPSTREAM.md](UPSTREAM.md).
+
 This document contains advanced PDF processing features, detailed examples, and additional libraries not covered in the main skill instructions.
 
 ## pypdfium2 Library (Apache/BSD License)
@@ -39,7 +41,11 @@ import pypdfium2 as pdfium
 
 pdf = pdfium.PdfDocument("document.pdf")
 for i, page in enumerate(pdf):
-    text = page.get_text()
+    textpage = page.get_textpage()
+    try:
+        text = textpage.get_text_bounded()
+    finally:
+        textpage.close()
     print(f"Page {i+1} text length: {len(text)} chars")
 ```
 
@@ -460,51 +466,27 @@ def extract_figures(pdf_path, output_dir):
         # ... implementation depends on specific needs
 ```
 
-### Batch PDF Processing with Error Handling
+### Batch PDF Processing
+
+Validate the requested output name before processing. Stop at the first failed
+input; a partial batch does not count as a completed merge or extraction.
+
 ```python
-import os
-import glob
+from pathlib import Path
 from pypdf import PdfReader, PdfWriter
-import logging
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-def batch_process_pdfs(input_dir, operation='merge'):
-    pdf_files = glob.glob(os.path.join(input_dir, "*.pdf"))
-    
-    if operation == 'merge':
-        writer = PdfWriter()
-        for pdf_file in pdf_files:
-            try:
-                reader = PdfReader(pdf_file)
-                for page in reader.pages:
-                    writer.add_page(page)
-                logger.info(f"Processed: {pdf_file}")
-            except Exception as e:
-                logger.error(f"Failed to process {pdf_file}: {e}")
-                continue
-        
-        with open("batch_merged.pdf", "wb") as output:
-            writer.write(output)
-    
-    elif operation == 'extract_text':
-        for pdf_file in pdf_files:
-            try:
-                reader = PdfReader(pdf_file)
-                text = ""
-                for page in reader.pages:
-                    text += page.extract_text()
-                
-                output_file = pdf_file.replace('.pdf', '.txt')
-                with open(output_file, 'w', encoding='utf-8') as f:
-                    f.write(text)
-                logger.info(f"Extracted text from: {pdf_file}")
-                
-            except Exception as e:
-                logger.error(f"Failed to extract text from {pdf_file}: {e}")
-                continue
+inputs = sorted(Path("input").glob("*.pdf"))
+if not inputs:
+    raise ValueError("No source PDFs")
+writer = PdfWriter()
+for source in inputs:
+    writer.append(PdfReader(source, strict=True))
+with Path("batch_merged.pdf").open("xb") as output:
+    writer.write(output)
 ```
+
+For text extraction, use `page.extract_text() or ""`; preserve page numbers
+and inspect pages without text before deciding whether they are blank.
 
 ### Advanced PDF Cropping
 ```python

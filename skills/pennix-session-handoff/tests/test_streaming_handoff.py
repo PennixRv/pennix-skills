@@ -286,9 +286,9 @@ class StreamingHandoffTests(unittest.TestCase):
             run(fixtures.SCRIPT, "read", "--handoff", relative, "--view", "core")
             run(fixtures.SCRIPT, "read", "--handoff", relative, "--view", "history", "--offset", str(max(0, payload["history"]["characters"] - 4096)))
             run(fixtures.SCRIPT, "read", "--handoff", relative, "--view", "history", "--event-index", str(n))
-            run(fixtures.SKILL / "scripts/render_handoff_prompt.py", "--handoff", relative)
             run(fixtures.SCRIPT, "prepare", "--handoff", relative)
             run(fixtures.SCRIPT, "seal", "--handoff", relative, "--explicit-user-request")
+            run(fixtures.SKILL / "scripts/render_handoff_prompt.py", "--handoff", relative)
             attestation = self.root / "resource-attestation.json"
             prompt_sha256 = run(fixtures.SCRIPT, "read", "--handoff", relative, "--view", "prompt")["prompt_sha256"]
             attestation.write_text(json.dumps({"target_source": "session:target", "core_view_read": True, "prompt_read": True, "prompt_sha256": prompt_sha256, "trellis_started": True, "facts_reconciled": True, "action_authorized": False, "task_disposition": "none", "task_path": None, "history_read": "full", "history_refs": [{"event_index": None, "offset": 0, "next_offset": payload["history"]["characters"]}]}))

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -11,7 +12,7 @@ from contextlib import redirect_stdout
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
-from urllib.parse import unquote, urlsplit
+from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,10 +20,82 @@ NAMES = ("docx", "pdf", "pptx", "xlsx")
 
 
 class DocumentSkillsTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("defusedxml"), "requires managed document Python")
+    def test_clean_presentation_by_relationship_namespace_before_deleting(self):
+        source = ROOT / "skills/pptx/scripts/clean.py"
+        with patch.object(sys, "path", [str(source.parent), *sys.path]):
+            methods = runpy.run_path(str(source))
+        clean = methods["clean_unused_files"]
+        for listed, removed in [
+            (("cover",), {"ppt/slides/slide2.xml"}),
+            (("cover", "missing"), set()),
+            ((), {"ppt/slides/slide1.xml", "ppt/slides/slide2.xml"}),
+        ]:
+            with self.subTest(listed=listed), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                slides = root / "ppt/slides"
+                slides.mkdir(parents=True)
+                (root / "ppt/_rels").mkdir()
+                for number in (1, 2):
+                    (slides / f"slide{number}.xml").write_text("original slide")
+                slide_ids = "".join(f"<x:sldId ref:id='{rid}'/>" for rid in listed)
+                (root / "ppt/presentation.xml").write_text(
+                    '<x:presentation xmlns:x="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                    'xmlns:ref="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                    f"<x:sldIdLst>{slide_ids}</x:sldIdLst></x:presentation>"
+                )
+                rel_path = root / "ppt/_rels/presentation.xml.rels"
+                rels = "".join(
+                    f'<p:Relationship Id="{rid}" Target="slides/slide{n}.xml" '
+                    'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"/>'
+                    for rid, n in (("cover", 1), ("tail", 2))
+                )
+                rel_path.write_text(
+                    '<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships">'
+                    f"{rels}</p:Relationships>"
+                )
+                if "missing" in listed:
+                    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+                    with self.assertRaisesRegex(ValueError, "unresolved slide.*missing"):
+                        clean(root)
+                    self.assertEqual(before, {p: p.read_bytes() for p in before})
+                else:
+                    self.assertEqual(set(clean(root)), removed)
+                    self.assertEqual(
+                        {p.relative_to(root).as_posix() for p in slides.iterdir()},
+                        {"ppt/slides/slide1.xml", "ppt/slides/slide2.xml"} - removed,
+                    )
+
+    @unittest.skipUnless(importlib.util.find_spec("defusedxml"), "requires managed document Python")
+    def test_accept_changes_never_publishes_on_timeout_or_remaining_revisions(self):
+        source = ROOT / "skills/docx/scripts/accept_changes.py"
+        with patch.object(sys, "path", [str(source.parent), *sys.path]):
+            accept = runpy.run_path(str(source))["accept_changes"]
+        document = (
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            "<w:body><w:p><w:del><w:r><w:delText>Removed</w:delText></w:r></w:del>"
+            "</w:p></w:body></w:document>"
+        )
+        for failure in (None, subprocess.TimeoutExpired("bwrap", 30), FileNotFoundError("bwrap")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as work:
+                root = Path(work)
+                input_doc, output = root / "input.docx", root / "output.docx"
+                with ZipFile(input_doc, "w") as bundle:
+                    bundle.writestr("word/document.xml", document)
+                original = input_doc.read_bytes()
+                output.write_bytes(b"previous output")
+                with patch.object(subprocess, "run", side_effect=failure,
+                                  return_value=subprocess.CompletedProcess([], 0)):
+                    _, message = accept(str(input_doc), str(output))
+                self.assertTrue(message.startswith("Error:"), message)
+                self.assertEqual(input_doc.read_bytes(), original)
+                self.assertEqual(output.read_bytes(), b"previous output")
+                self.assertEqual(set(root.iterdir()), {input_doc, output})
+
     def test_conversion_requires_this_invocations_output_and_preserves_first_failure(self):
         tree = ast.parse((ROOT / "tests/smoke_document_reading.py").read_text())
         functions = ast.Module(body=[node for node in tree.body
-            if isinstance(node, ast.FunctionDef) and node.name in {"run", "convert"}], type_ignores=[])
+            if isinstance(node, ast.FunctionDef) and node.name in {"command", "run", "convert"}], type_ignores=[])
         namespace = {"ROOT": ROOT, "sys": sys, "subprocess": subprocess}
         exec(compile(functions, "smoke_document_reading", "exec"), namespace)
         for skill, extension in (("docx", "docx"), ("pptx", "pptx")):
@@ -107,7 +180,18 @@ class DocumentSkillsTests(unittest.TestCase):
                 if name != "pdf":
                     adapted.add("scripts/office/soffice.py")
                 else:
-                    adapted.add("reference.md")
+                    adapted.update({
+                        "reference.md", "forms.md", "scripts/convert_pdf_to_images.py",
+                        "scripts/check_bounding_boxes.py", "scripts/fill_fillable_fields.py",
+                        "scripts/fill_pdf_form_with_annotations.py",
+                    })
+                if name == "docx":
+                    adapted.add("scripts/accept_changes.py")
+                if name == "pptx":
+                    adapted.update({"scripts/clean.py", "scripts/office/helpers/__init__.py"})
+                    added.add("scripts/slide_text.py")
+                if name == "xlsx":
+                    adapted.add("scripts/recalc.py")
                 if name in {"pdf", "pptx"}:
                     added.add("THIRD_PARTY_NOTICES.md")
                 actual = {str(p.relative_to(root)) for p in root.rglob("*")
@@ -128,17 +212,25 @@ class DocumentSkillsTests(unittest.TestCase):
             profiles = []
 
             def run(command, **kwargs):
-                self.assertEqual(command[0], "soffice")
-                uri = command[1].split("=", 1)[1]
-                profile = Path(unquote(urlsplit(uri).path))
+                self.assertEqual(command[0], "bwrap")
+                self.assertIn("--unshare-net", command)
+                self.assertIn("--clearenv", command)
+                profile = Path(command[command.index("--bind") + 1], "profile")
                 profiles.append(profile)
                 self.assertIn("MacroSecurityLevel", (profile / "user/registrymodifications.xcu").read_text())
-                self.assertEqual(kwargs["env"]["SAL_USE_VCLPLUGIN"], "svp")
-                self.assertNotIn("LD_PRELOAD", kwargs["env"])
+                self.assertNotIn("LD_PRELOAD", command)
+                self.assertNotIn(str(root / "input.docx"), command)
                 return subprocess.CompletedProcess(command, 7)
 
-            with patch.dict(module.os.environ, {}, clear=True), patch.object(module.subprocess, "run", side_effect=run):
-                self.assertEqual(module.run_soffice(["--headless", "--convert-to", "pdf", "input.docx"]).returncode, 7)
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source = root / "input.docx"
+                source.write_bytes(b"synthetic")
+                with patch.object(module.subprocess, "run", side_effect=run):
+                    self.assertEqual(module.run_soffice(
+                        ["--headless", "--convert-to", "pdf", "--outdir", str(root), str(source)]
+                    ).returncode, 7)
+                self.assertFalse((root / "input.pdf").exists())
             self.assertFalse(profiles[0].exists())
 
 

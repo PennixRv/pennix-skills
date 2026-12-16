@@ -67,6 +67,9 @@ API_PATH_RE = re.compile(
     r"(?:/[A-Za-z0-9._~%-]+)*(?:\?[^\s)]*)?(?![A-Za-z0-9_])"
 )
 INLINE_LINK_RE = re.compile(r"(!?\[[^\]]*]\()([^)]+)(\))")
+HAN = r"\u3400-\u9fff"
+SPACING_RE = re.compile(rf"(?<=[{HAN}])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[{HAN}])")
+SINGLE_LINE_CODE_RE = re.compile(r"(?<!`)(`+)(?!`)[^`]*?\1(?!`)")
 
 FORBIDDEN_QUOTES = {
     '"': "ASCII 双引号",
@@ -219,7 +222,7 @@ def add_rule_matches(
             )
 
 
-def scan_markdown(path: Path) -> list[Violation]:
+def scan_markdown(path: Path, *, typography=False) -> list[Violation]:
     violations: list[Violation] = []
     fence_delimiter: str | None = None
     source = path.read_text(encoding="utf-8")
@@ -331,6 +334,25 @@ def scan_markdown(path: Path) -> list[Violation]:
             continue
 
         visible = prepare_visible_line(lines[line_no - 1])
+        if typography:
+            # The explicit mode is advisory. Leave structured Markdown and
+            # mixed identifier syntax to the owning parser and project rules.
+            if any(mark in raw for mark in ("[", "]", "|", "<", ">", "**", "\\", "://")):
+                continue
+            if content.lstrip().startswith("#"):
+                continue
+            visible = mask_match(visible, re.compile(r"[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)+"))
+            for match in SPACING_RE.finditer(visible):
+                pos = match.start()
+                violations.append(Violation(path, line_no, pos + 1, "style", "spacing",
+                                            "中英文或数字相邻，按术语和单位约定核对留白", raw.strip()))
+            for match in SINGLE_LINE_CODE_RE.finditer(raw):
+                for pos, adjacent in ((match.start(), match.start() - 1), (match.end(), match.end())):
+                    if not 0 <= adjacent < len(visible) or not '\u3400' <= visible[adjacent] <= '\u9fff':
+                        continue
+                    violations.append(Violation(path, line_no, pos + 1, "style", "spacing",
+                                                "中文与行内代码相邻，核对边界留白", raw.strip()))
+            continue
 
         for quote, label in FORBIDDEN_QUOTES.items():
             for match in re.finditer(re.escape(quote), visible):
@@ -430,7 +452,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="将 warning 和 style 也作为失败处理",
     )
-    return parser.parse_args()
+    parser.add_argument("--typography", action="store_true", help="只读提示明确 Markdown 文件中的留白")
+    args = parser.parse_args()
+    if args.typography and (args.strict or not args.files):
+        parser.error("--typography 需要明确文件，且不能与 --strict 一同使用")
+    return args
 
 
 def collect_targets(args: argparse.Namespace) -> list[Path]:
@@ -441,6 +467,8 @@ def collect_targets(args: argparse.Namespace) -> list[Path]:
         path = Path(item)
         if not path.exists():
             raise ValueError(f"输入不存在: {item}")
+        if args.typography and (not path.is_file() or path.suffix.lower() != ".md"):
+            raise ValueError(f"--typography 只检查明确的 Markdown 文件: {item}")
         if path.is_dir():
             for markdown in sorted(path.rglob("*.md")):
                 if any(part in SKIP_DIR_NAMES for part in markdown.parts):
@@ -468,7 +496,7 @@ def main() -> int:
         print("未找到可检查的 Markdown 文件。", file=sys.stderr)
         return 1
 
-    findings = [item for target in targets for item in scan_markdown(target)]
+    findings = [item for target in targets for item in scan_markdown(target, typography=args.typography)]
     if not findings:
         print(f"PASS: 共检查 {len(targets)} 个文件，未发现问题。")
         return 0

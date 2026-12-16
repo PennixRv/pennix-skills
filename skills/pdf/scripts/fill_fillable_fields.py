@@ -1,3 +1,5 @@
+"""Locally modified: refuse to overwrite an existing output PDF."""
+
 import json
 import sys
 
@@ -48,7 +50,7 @@ def fill_pdf_fields(input_pdf_path: str, fields_json_path: str, output_pdf_path:
 
     writer.set_need_appearances_writer(True)
     
-    with open(output_pdf_path, "wb") as f:
+    with open(output_pdf_path, "xb") as f:
         writer.write(f)
 
 

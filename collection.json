@@ -31,8 +31,8 @@
   "materialized": {
     "pennix-windsurf-code-search": {
       "repo": "PennixRv/windsurf-code-search",
-      "ref": "c3047dacbdfecf37d8d3b867e810ae356f4de618",
-      "commit": "c3047dacbdfecf37d8d3b867e810ae356f4de618",
+      "ref": "c767526195c47daee5af6aaa58ffbea4f786c776",
+      "commit": "c767526195c47daee5af6aaa58ffbea4f786c776",
       "name": "pennix-windsurf-code-search",
       "snapshot": "npm-pack",
       "post_install": []

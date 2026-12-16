@@ -9,7 +9,7 @@ description: 创建或使用 Agent 自己的临时脚本、缓存和中间产物
 
 ## 在创建时定好去处
 
-- 一条独立命令需要临时目录时，执行 `pennix scratch run -- <命令及参数>`。子命令可用 `$PENNIX_SCRATCH` 或 `TMPDIR`；正常成功后自动检查并回收，失败或中断保留。不要在这里启动要跨任务运行的后台进程。
+- 一条独立命令需要临时目录时，执行 `pennix scratch run -- <命令及参数>`。子命令可用 `$PENNIX_SCRATCH` 或 `TMPDIR`；成功后仅在原生检查确认无使用者、对象安全且范围仍归本命令时回收。失败、中断或归属不明时按回执保留并用准确编号续跑。不要在这里启动要跨任务运行的后台进程。
 - 多步普通任务执行 `pennix scratch open`；记录返回的编号和路径。用 `pennix scratch use <编号> -- <命令及参数>` 运行写入或使用它的进程，使回收能识别活动使用者。所有使用者退出、正式成果已验收后，用 `pennix scratch finish <编号>` 收尾。
 - 已绑定 Trellis 当前任务时，从 `task.py current --json` 核对活动任务身份和目录，执行 `pennix scratch open --task <活动任务目录的绝对路径>`。仍用 `scratch use` 运行实际使用者。成功交付并归档后，Trellis 调用原生回收；不拿其他任务的编号或目录代替当前身份。
 

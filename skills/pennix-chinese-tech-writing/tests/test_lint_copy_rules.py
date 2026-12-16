@@ -17,6 +17,32 @@ scan_markdown = LINTER["scan_markdown"]
 
 
 class CopyLintRulesTest(unittest.TestCase):
+    def test_typography_is_explicit_and_protects_structured_markdown(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.md"
+            source = (
+                "---\ntitle: 保护API字段\n---\n"
+                "# 稳定ID标题\n\n"
+                "先核对API结果和`status=ready`字面量。\n"
+                "[服务API](https://example.org/path)；配置键 `http.api`。\n"
+                "| 保留API | 中文字面量 |\n"
+                "检查**关键API**结果。\n"
+                "```text\n保留API字面量\n```\n"
+            )
+            path.write_text(source, encoding="utf-8")
+            script = str(ROOT / "scripts/lint_copy_rules.py")
+            proc = subprocess.run([sys.executable, script, "--typography", str(path)],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            lines = [line for line in proc.stdout.splitlines() if "[style/spacing]" in line]
+            self.assertEqual(len(lines), 4, proc.stdout)
+            self.assertTrue(all(f"{path}:6:" in line for line in lines), lines)
+            self.assertEqual(path.read_text(encoding="utf-8"), source)
+            for args in (["--typography"], ["--typography", "--strict", str(path)],
+                         ["--typography", directory]):
+                proc = subprocess.run([sys.executable, script, *args], capture_output=True, text=True)
+                self.assertNotEqual(proc.returncode, 0)
+
     def test_cli_rejects_missing_or_empty_inputs_even_with_another_valid_file(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

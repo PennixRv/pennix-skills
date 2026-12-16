@@ -76,7 +76,9 @@ class NativeHandoffTests(unittest.TestCase):
         prompt = subprocess.run([sys.executable, str(SKILL / "scripts/render_handoff_prompt.py"),
             "--project-root", str(root), "--handoff", package], env=environment,
             cwd=root, text=True, capture_output=True)
-        self.assertEqual(prompt.returncode, 0, prompt.stdout + prompt.stderr)
+        self.assertEqual(prompt.returncode, 2, prompt.stdout + prompt.stderr)
+        self.assertEqual(prompt.stdout, "")
+        self.assertIn("未就绪: absent", prompt.stderr)
         handoff("prepare", "--handoff", package, "--mode", "core_only")
 
         def ownership(operation, generation=None, ok=True):

@@ -19,7 +19,7 @@ def git_state(path: Path) -> Dict[str, Any]:
     if not (path / ".git").exists():
         return {"status": "unavailable"}
     result = subprocess.run(
-        ["git", "-C", str(path), "status", "--short", "--branch"],
+        ["git", "--no-optional-locks", "-C", str(path), "status", "--short", "--branch"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

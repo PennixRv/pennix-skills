@@ -9,7 +9,7 @@ description: 用户要求盘点、预览或清理 Pennix 工作流组件产生�
 
 ## 固定流程
 
-先运行 `pennix workflow-gc` 总览当前宿主和项目的工作流资源。`observed` 表示取得只读回执，`owner-review` 表示还需走对应原生入口；两者均不授予删除。Agent 刚创建的临时文件走 `$pennix-agent-scratch`，Arch 系统范围走 `pennix system-gc`，不要用本 Skill 扫删系统目录。
+已明确资源或组件时，直接走其原生只读预览；只有需要跨组件总览时才运行 `pennix workflow-gc`。`observed` 表示取得只读回执，`owner-review` 表示还需走对应原生入口；两者均不授予删除。Agent 刚创建的临时文件走 `$pennix-agent-scratch`，Arch 系统范围走 `pennix system-gc`，不要用本 Skill 扫删系统目录。
 
 先读取 [资源策略与结果合同](references/resource-policies.md)，定位当前组件的分类、保留边界和原生入口；这里只提供维护基线，实际配置和能力仍以 owner 当前回执为准。
 
@@ -26,7 +26,7 @@ description: 用户要求盘点、预览或清理 Pennix 工作流组件产生�
 - Trellis 资产备份：使用 `trellis backup list` 盘点，`inspect`／`verify` 分别核验选定完整快照；`trellis backup prune --keep 3` 默认预览，已有明确授权后再带 `--yes`。日常至少保留三个完整快照，不自动 TTL。用户明确要求全部移除时使用 `--all`；包括已确认归属的旧更新快照和受管迁移单文件备份时再带 `--include-legacy`。执行前重新核对预览与实际状态，报告成功、保留、失败、文件数和字节；未知、损坏、不完整和未解决恢复对象分别报告并保护，不能按名称强删。备份内容与源任务、会话及 ablation 恢复事务是不同对象。
 - Context Mode：使用 `ctx_purge` 明确声明当前工具支持的 session/source/project 精确范围；普通卸载保留数据。复用 owner 当前版本的空闲维护、内容预算和活动保护，不从旧任务推定统一保留期限，不直接删数据库或目录。
 - 其他服务、Docker、系统包管理器、思源笔记、NAS 或远程主机：只有在该 owner 已提供并被当前任务允许的原生清理入口时才继续；否则只报告证据门，不猜测或代为删除。
-- `pennix-skills`、`pennix-skills-extra` 及其他工作流组件的安装集合：使用 `pennix status|check|uninstall`。未知目录、漂移集合和无法证明 owner 的内容不授予删除权限，其他集合仍遵守自身入口。
+- `pennix-skills`、`pennix-skills-extra` 及其他工作流组件的安装集合：用 `pennix status` 核对身份和登记。`pennix check` 的功能探测若会向真实服务发请求，须另有明确授权；不把它加入只读盘点。精确批准卸载后才用原生 `uninstall`。未知目录、漂移集合和无法证明 owner 的内容不授予删除权限。
 - Lifecycle 工具缓存：`pennix cache list` 和 `pennix cache clean` 的报告区分可弃内容和保留项。冻结的模型目录审批候选和未登记的内容必须保留；不把待确认候选当作普通缓存批量删除。
 
 ## 禁止事项
