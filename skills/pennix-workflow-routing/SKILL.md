@@ -87,7 +87,7 @@ Trellis `task.py current --json` 的 `session_source` 表示直接会话身份�
 
 ## 当前 Trellis fork 并行工作流
 
-需要并行协作时，读取 [并行工作入口](references/teamwork-routing.md)：只读证据使用当前 `trellis-teamwork`，已授权完整结果包的独立工作树实施使用当前 `trellis-worktree-delegation`。各自走原生入口，工具可见不替代派发授权。
+需要并行工作时，读取 [并行工作入口](references/teamwork-routing.md)：Trellis 小队通过 `trellis-teamwork` 承接只读证据工作；Paseo 协作通过 `trellis-worktree-delegation` 在独立工作树实施已授权的完整工作包。工具可见不代表已获派发授权。
 
 ## 本地证据优先
 
