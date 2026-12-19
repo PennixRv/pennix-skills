@@ -29,11 +29,9 @@ pennix status
 
 `pennix plan` 供审阅，不会把这份预览冻结给普通 `apply`。只有配置、实际目标和写入范围已确认时，才另行执行 `pennix apply` 或相应定向入口。普通 `apply` 会重新读取输入并计算动作；需要绑定固定候选时遵守对应原生预览、确认、事务及重入合同。`pennix check` 的功能探测可能访问真实服务，不作为默认只读盘点。
 
-已有工具先按当前 `pennix --help` 核对能力，再用 `pennix updates --json` 审阅工具、
-已选组件和完整系统升级影响。工具自身用 `pennix tool update` 升级，切换后以新进程
-重新审阅；整套维护使用 `pennix update --all`，复用原生确认、候选冻结和 journal。
-旧工具缺少这些入口时，按 owner 当前 bootstrap 路线升级。集合来源仍按 catalog 固定
-提交维护，项目 Trellis 资产继续使用项目原生更新入口。
+只维护一个组件时，直接用当前工具支持的定向入口审阅该组件候选和列出的依赖；常规升级用 `pennix update <component-id>`，在同一次交互式终端中核对预览后确认。整套维护才用 `pennix updates --json` 盘点已选组件及完整系统升级影响，再走 `pennix update --all` 的原生冻结、确认和 journal。
+
+工具自身用 `pennix tool update` 升级，切换后以新进程按实际范围审阅。旧工具缺少入口时，按 owner 当前 bootstrap 路线升级。集合来源按 catalog 固定提交，Trellis 项目资产仍使用项目原生更新入口。
 
 `config edit` 和配置文件执行共用 Linux Kconfig 模型。`workflow.config` 是带格式主版本标记的 Kconfig 值文件；选项使用 bool/choice，ID、URL 和路径等数据使用 string，容量使用有范围的 int。未知、重复、互斥冲突、非法值、格式主版本不兼容和依赖未满足必须拒绝并保留原文件。无 TTY 部署可直接编辑该文件，无需运行 `config edit`。
 
