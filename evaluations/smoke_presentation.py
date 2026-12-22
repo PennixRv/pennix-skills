@@ -58,7 +58,9 @@ def run(work: Path, skill: Path, document_python: Path) -> dict:
             raise ValueError("rendered page count differs")
         with zipfile.ZipFile(work / f"{kind}.pptx") as deck:
             names = deck.namelist()
-            if not any(b"<a:tbl" in deck.read(n) for n in names if n.startswith("ppt/slides/slide")):
+            if not any(ET.fromstring(deck.read(n)).find(
+                    ".//{http://schemas.openxmlformats.org/drawingml/2006/main}tbl") is not None
+                    for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml")):
                 raise ValueError("native table missing")
             if kind != "product" and (
                     not any(n.startswith("ppt/charts/chart") and n.endswith(".xml") for n in names)
@@ -77,7 +79,8 @@ def run(work: Path, skill: Path, document_python: Path) -> dict:
         raise ValueError("selected title is not unique")
     page.write_text(content.replace(old, new))
     tool("svg_quality_checker", ["/work/edited", "--roundtrip", "--receipt", "json"])
-    tool("svg_to_pptx", ["/work/edited", "--roundtrip", "-o", "/work/revised.pptx"])
+    tool("svg_to_pptx", ["/work/edited", "--roundtrip", "--native-charts-and-tables",
+                         "-o", "/work/revised.pptx"])
     with zipfile.ZipFile(original) as before, zipfile.ZipFile(work / "revised.pptx") as after:
         for name in before.namelist():
             preserve = (name.startswith(("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/",
@@ -121,7 +124,8 @@ def run(work: Path, skill: Path, document_python: Path) -> dict:
     (work / "edited/notes/slide_02.md").write_text(pages[1]["speech"] + "\n")
     (work / "edited/pages.json").write_text(json.dumps(pages, ensure_ascii=False))
     tool("svg_quality_checker", ["/work/edited", "--roundtrip", "--receipt", "json"])
-    tool("svg_to_pptx", ["/work/edited", "--roundtrip", "-o", "/work/revised-native.pptx"])
+    tool("svg_to_pptx", ["/work/edited", "--roundtrip", "--native-charts-and-tables",
+                         "-o", "/work/revised-native.pptx"])
     command([document_python, skill / "scripts/speaker_notes.py", work / "revised-native.pptx",
              work / "edited/pages.json", work / "revised-native-讲稿.md"])
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
@@ -134,11 +138,15 @@ def run(work: Path, skill: Path, document_python: Path) -> dict:
         if "当班人已确认" not in deck.read("ppt/slides/slide4.xml").decode():
             raise ValueError("edited native table cell missing")
         chart = next(n for n in deck.namelist() if n.startswith("ppt/charts/chart") and n.endswith(".xml"))
-        if b"<c:v>85</c:v>" not in deck.read(chart):
+        chart_values = ET.fromstring(deck.read(chart)).findall(
+            ".//{http://schemas.openxmlformats.org/drawingml/2006/chart}v")
+        if "85" not in {v.text for v in chart_values}:
             raise ValueError("edited native chart value missing")
         workbook = next(n for n in deck.namelist() if n.startswith("ppt/embeddings/") and n.endswith(".xlsx"))
         with zipfile.ZipFile(io.BytesIO(deck.read(workbook))) as book:
-            if b"<v>85</v>" not in book.read("xl/worksheets/sheet1.xml"):
+            values = ET.fromstring(book.read("xl/worksheets/sheet1.xml")).findall(
+                ".//{http://schemas.openxmlformats.org/spreadsheetml/2006/main}v")
+            if "85" not in {v.text for v in values}:
                 raise ValueError("edited chart workbook value missing")
     render = work / "revised-native-render"
     render.mkdir()

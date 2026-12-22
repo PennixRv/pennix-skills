@@ -117,11 +117,15 @@ def main() -> int:
                 local.append(item)
         return run_soffice(local, font_directory=Path(value["paths"]["fonts"]),
                            timeout=180).returncode
-    if args.tool == "svg_to_pptx" and (not arguments or "-o" not in arguments):
-        raise ValueError("export requires an explicit project and -o output")
+    help_only = any(option in arguments for option in ("-h", "--help"))
+    if args.tool == "svg_to_pptx" and not help_only:
+        if not arguments or "-o" not in arguments:
+            raise ValueError("export requires an explicit project and -o output")
+        if "--native-charts-and-tables" not in arguments:
+            raise ValueError("export requires --native-charts-and-tables, including roundtrip edits")
     result = subprocess.run(sandbox(value, workspace, args.tool, arguments),
                             check=False, timeout=600)
-    if not result.returncode and args.tool == "svg_to_pptx":
+    if not result.returncode and args.tool == "svg_to_pptx" and not help_only:
         export_report(workspace, arguments)
     return result.returncode
 

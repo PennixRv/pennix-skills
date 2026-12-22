@@ -113,6 +113,19 @@ class PresentationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     backend["export_report"](work, args)
 
+    def test_export_help_is_readable_and_roundtrip_cannot_drop_native_objects(self):
+        backend = methods("backend.py")
+        globals_ = backend["main"].__globals__
+        with tempfile.TemporaryDirectory() as directory, patch.dict(globals_, runtime=lambda: {}):
+            prefix = ["backend.py", "svg_to_pptx", "--workspace", directory, "--"]
+            with patch.object(sys, "argv", [*prefix, "/work/deck", "--roundtrip", "-o", "/work/out.pptx"]):
+                with self.assertRaisesRegex(ValueError, "native-charts-and-tables"):
+                    backend["main"]()
+            with patch.object(sys, "argv", [*prefix, "--help"]), \
+                    patch.dict(globals_, sandbox=lambda *args: ["verified-tool", "--help"]), \
+                    patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+                self.assertEqual(backend["main"](), 0)
+
     @unittest.skipUnless(importlib.util.find_spec("defusedxml"), "requires managed document Python")
     def test_notes_reject_same_count_but_swapped_parts_or_speech(self):
         notes = methods("speaker_notes.py")
