@@ -166,5 +166,6 @@ if __name__ == "__main__":
     parser.add_argument("--skill", type=Path, required=True)
     parser.add_argument("--document-python", type=Path, required=True)
     args = parser.parse_args()
-    print(json.dumps(run(args.workspace.resolve(), args.skill.resolve(), args.document_python.resolve()),
+    # Resolving the executable symlink would discard the managed venv's pyvenv.cfg.
+    print(json.dumps(run(args.workspace.resolve(), args.skill.resolve(), args.document_python.absolute()),
                      ensure_ascii=False, indent=2))
