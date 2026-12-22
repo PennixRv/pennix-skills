@@ -79,7 +79,8 @@ def build(cache: Path, output: Path) -> dict:
         requirements.append(f"{name}=={version} --hash=sha256:{spec['sha256']}")
     files["requirements.txt"] = ("\n".join(requirements) + "\n").encode()
     # Fixed timestamps, ownership, order and modes make the published payload reproducible.
-    with output.open("xb") as raw, gzip.GzipFile(fileobj=raw, filename="", mode="wb", mtime=0) as zipped:
+    with output.open("xb") as raw, gzip.GzipFile(
+            fileobj=raw, filename="", mode="wb", mtime=0, compresslevel=9) as zipped:
         with tarfile.open(fileobj=zipped, mode="w", format=tarfile.PAX_FORMAT) as bundle:
             for name, content in sorted(files.items()):
                 entry = tarfile.TarInfo("pennix-pptx/" + name)

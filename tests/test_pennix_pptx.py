@@ -93,6 +93,16 @@ class PresentationTests(unittest.TestCase):
             self.assertIn("'Source Han Serif CN': 'SimSun'", changed)
             self.assertIn("'MiSans', 'MiSans L3', 'MiSans TC'", changed)
             self.assertNotIn("PENNIX_PPTX_AUTHORING", changed)
+            root = Path(directory)
+            specs = {"engine": {"name": archive.name, "url": "https://example.invalid/official.zip",
+                                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest()},
+                     "wheels": [], "fonts": []}
+            (root / "sources.json").write_text(json.dumps(specs))
+            (root / "backend.json").write_text(json.dumps({"bundle_id": "test"}))
+            with patch.dict(builder["build"].__globals__, SKILL=root), \
+                    patch.object(builder["gzip"], "GzipFile", wraps=builder["gzip"].GzipFile) as compressor:
+                builder["build"](root, root / "payload.tar.gz")
+            self.assertEqual(compressor.call_args.kwargs["compresslevel"], 9)
 
     def test_zero_exit_failed_or_stale_export_report_is_not_delivery(self):
         backend = methods("backend.py")
