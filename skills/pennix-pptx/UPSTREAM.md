@@ -13,7 +13,7 @@ Anthropic 原始 56 个文件的完整清单与摘要仍保留在 `upstream-file
 - `scripts/office/helpers/__init__.py` 与新增的 `slide_text.py` 按命名空间和真实关系检查页序；`thumbnail.py` 复用解析，拒绝失效、重复关系及缺页，不再依赖固定 XML 前缀。
 - 本地新增 `speaker_notes.py` 以最终页序核对单源口播并生成独立讲稿；`backend.py` 只消费 Lifecycle 公共定向状态，配对后在断网隔离区调用固定工具。
 
-PPT Master 不内嵌源码树；`scripts/build-pptx-bundle.py` 从固定官方 ZIP 重建制作载荷，保留原 MIT、SKILL、SPONSORS、归属检查、技术资料和第三方声明。仅在 DrawingML 字体助手增加 MiSans 东亚识别，以及限定字体测量和新稿检查／导出时保留思源宋 SC；roundtrip 不启用新稿覆盖。按确切文本应用，源码变化则失败，不模糊打补丁、不删除上游归属要求。
+PPT Master 不内嵌源码树；`scripts/build-pptx-bundle.py` 从固定官方 ZIP 重建制作载荷，保留原 MIT、SKILL、SPONSORS、归属检查、技术资料和第三方声明。仅在 DrawingML 字体助手增加 MiSans 东亚识别，并让显式 `Source Han Serif SC` 保留原名，而不是转成 SimSun；这同时保护新稿和既有稿中被修改的宋体文字。其他字体映射不变，roundtrip 不套用新稿默认字体。按确切文本应用，源码变化则失败，不模糊打补丁、不删除上游归属要求。
 
 保留 Anthropic 的相关第三方声明和 OOXML schema 头部；Pillow、系统软件、PPT Master 及其 DrawingML 数据来源沿各自许可，不以 Apache 2.0 覆盖。MiSans 使用小米官方协议，不是 OFL；本软件使用 MiSans 字体。字体文件从官方为本站取得，不提交源码、不随公开载荷分发、不改造字形。思源宋 SC 和 JetBrains Mono 沿官方 OFL 资产保留许可。制作载荷保留各自原文件及声明。
 

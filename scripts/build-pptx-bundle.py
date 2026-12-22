@@ -48,14 +48,10 @@ def engine_files(archive: Path) -> dict[str, bytes]:
     target = "scripts/svg_to_pptx/drawingml/utils.py"
     text = files[target].decode()
     changes = [
-        ("import math\n", "import math\nimport os\n"),
         ("EA_FONTS = _WINDOWS_EA_FACES | {\n",
          "EA_FONTS = _WINDOWS_EA_FACES | {\n    'MiSans', 'MiSans L3', 'MiSans TC',\n"),
-        (") or FONT_FALLBACK_WIN.get(font, font)\n",
-         ") or FONT_FALLBACK_WIN.get(font, font)\n"
-         "        # Pennix new-authoring only; roundtrip keeps original font mapping.\n"
-         "        if os.environ.get('PENNIX_PPTX_AUTHORING') == '1' and font == 'Source Han Serif SC':\n"
-         "            win_font = font\n"),
+        ("    'Source Han Serif SC': 'SimSun',\n",
+         "    'Source Han Serif SC': 'Source Han Serif SC',\n"),
     ]
     for before, after in changes:
         if text.count(before) != 1:

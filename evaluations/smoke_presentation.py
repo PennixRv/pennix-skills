@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import zipfile
+import xml.etree.ElementTree as ET
 
 import presentation_fixture as fixture
 
@@ -94,10 +96,60 @@ def run(work: Path, skill: Path, document_python: Path) -> dict:
     tool("render", ["--headless", "--convert-to", "pdf", "--outdir", "/work/revised-render",
                     "/work/revised.pptx"])
     command(["pdftoppm", "-scale-to", "1280", "-png", render / "revised.pdf", render / "page"])
+    # Exercise actual roundtrip edits, including the upstream SC-to-SimSun regression.
+    cover = work / "edited/authoring-svg-flat/slide_01.svg"
+    cover.write_text(cover.read_text().replace("本周先跑", "本周先试"))
+    svg_namespace = "http://www.w3.org/2000/svg"
+    ET.register_namespace("", svg_namespace)
+    for number in (2, 4):
+        source = work / f"edited/authoring-svg-flat/slide_{number:02d}.svg"
+        tree = ET.parse(source)
+        metadata = next(tree.iter(f"{{{svg_namespace}}}metadata"))
+        value = json.loads(metadata.text)
+        if number == 2:
+            value["series"][0]["values"][0] = 85
+        else:
+            value["rows"][1][2]["paragraphs"][0]["runs"][0]["text"] = "当班人已确认，随时回退"
+        metadata.text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+        tree.write(source, encoding="unicode")
+        if number == 2:
+            source.write_text(source.read_text().replace("84 ms 对比", "85 ms 对比"))
+    pages = json.loads((work / "technical/pages.json").read_text())
+    pages[1]["speech"] = pages[1]["speech"].replace("八十四", "八十五").replace("二十三", "二十四")
+    pages[0]["title"] = "本周先试 5% 灰度"
+    pages[1]["title"] = "预发 P95：85 ms 对比 61 ms"
+    (work / "edited/notes/slide_02.md").write_text(pages[1]["speech"] + "\n")
+    (work / "edited/pages.json").write_text(json.dumps(pages, ensure_ascii=False))
+    tool("svg_quality_checker", ["/work/edited", "--roundtrip", "--receipt", "json"])
+    tool("svg_to_pptx", ["/work/edited", "--roundtrip", "-o", "/work/revised-native.pptx"])
+    command([document_python, skill / "scripts/speaker_notes.py", work / "revised-native.pptx",
+             work / "edited/pages.json", work / "revised-native-讲稿.md"])
+    ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+    with zipfile.ZipFile(work / "revised-native.pptx") as deck:
+        cover_xml = ET.fromstring(deck.read("ppt/slides/slide1.xml"))
+        changed = [r for r in cover_xml.findall(".//a:r", ns)
+                   if r.findtext("a:t", namespaces=ns) == "本周先试"]
+        if len(changed) != 1 or changed[0].find("a:rPr/a:ea", ns).get("typeface") != "Source Han Serif SC":
+            raise ValueError("edited serif text did not retain the original SC font")
+        if "当班人已确认" not in deck.read("ppt/slides/slide4.xml").decode():
+            raise ValueError("edited native table cell missing")
+        chart = next(n for n in deck.namelist() if n.startswith("ppt/charts/chart") and n.endswith(".xml"))
+        if b"<c:v>85</c:v>" not in deck.read(chart):
+            raise ValueError("edited native chart value missing")
+        workbook = next(n for n in deck.namelist() if n.startswith("ppt/embeddings/") and n.endswith(".xlsx"))
+        with zipfile.ZipFile(io.BytesIO(deck.read(workbook))) as book:
+            if b"<v>85</v>" not in book.read("xl/worksheets/sheet1.xml"):
+                raise ValueError("edited chart workbook value missing")
+    render = work / "revised-native-render"
+    render.mkdir()
+    tool("render", ["--headless", "--convert-to", "pdf", "--outdir", "/work/revised-native-render",
+                    "/work/revised-native.pptx"])
+    command(["pdftoppm", "-scale-to", "1280", "-png", render / "revised-native.pdf", render / "page"])
     return {"status": "passed", "runtime": {k: status[k] for k in (
                 "bundle_id", "engine_version", "python_abi")},
             "decks": results, "local_edit": "selected title changed; masters, layouts, themes, "
-            "charts, workbooks, notes and unselected pages unchanged; rendered; input unchanged"}
+            "charts, workbooks, notes and unselected pages unchanged; rendered; input unchanged",
+            "native_edit": "SC serif retained; chart and workbook, table and notes edits survived export and render"}
 
 
 if __name__ == "__main__":

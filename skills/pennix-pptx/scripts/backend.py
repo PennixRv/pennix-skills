@@ -52,8 +52,6 @@ def sandbox(value: dict, workspace: Path, tool: str, arguments: list[str]) -> li
         "--setenv", "FONTCONFIG_FILE", paths["fontconfig"],
         "--setenv", "XDG_CACHE_HOME", "/work/.cache",
         "--setenv", "SAL_USE_VCLPLUGIN", "svp",
-        "--setenv", "PENNIX_PPTX_AUTHORING",
-        "1" if "--quick-generate" in arguments or tool == "text_measure" else "0",
         paths["python"], "-B", str(Path(paths["engine"]) / TOOLS[tool]), *arguments,
     ]
 

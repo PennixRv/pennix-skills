@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,21 +60,39 @@ class PresentationTests(unittest.TestCase):
                 self.assertEqual(run.call_args.args[0], [
                     "pennix", "status", "--component", "pennix-skills", "--json"])
 
-    def test_backend_is_offline_and_only_new_authoring_sets_font_override(self):
+    def test_backend_is_offline_and_never_mounts_the_unselected_home(self):
         backend = methods("backend.py")
         value = {"paths": {"root": "/runtime", "engine": "/runtime/engine",
                           "python": "/runtime/venv/bin/python", "fontconfig": "/runtime/fonts.conf"}}
-        for tool, arguments, expected in (
-                ("svg_to_pptx", ["--quick-generate"], "1"),
-                ("svg_to_pptx", ["--roundtrip"], "0"),
-                ("svg_quality_checker", ["--quick-generate"], "1"),
-                ("svg_quality_checker", ["--roundtrip"], "0"),
-                ("text_measure", ["calibrate"], "1")):
+        for tool, arguments in (
+                ("svg_to_pptx", ["--quick-generate"]),
+                ("svg_to_pptx", ["--roundtrip"]),
+                ("svg_quality_checker", ["--quick-generate"]),
+                ("svg_quality_checker", ["--roundtrip"]),
+                ("text_measure", ["calibrate"])):
             command = backend["sandbox"](value, Path("/selected/work"), tool, arguments)
             self.assertIn("--unshare-net", command)
             self.assertIn("--clearenv", command)
-            self.assertEqual(command[command.index("PENNIX_PPTX_AUTHORING") + 1], expected)
-            self.assertNotIn(str(Path.home()), command)
+            mounted = [command[i + 1] for i, word in enumerate(command)
+                       if word in {"--ro-bind", "--ro-bind-try", "--bind"}]
+            self.assertNotIn(str(Path.home()), mounted)
+            self.assertNotIn("PENNIX_PPTX_AUTHORING", command)
+
+    def test_font_patch_preserves_explicit_sc_in_new_and_existing_text(self):
+        builder = runpy.run_path(str(ROOT / "scripts/build-pptx-bundle.py"))
+        original = ("EA_FONTS = _WINDOWS_EA_FACES | {\n}\n"
+                    "    'Source Han Serif SC': 'SimSun',\n"
+                    "    'Source Han Serif CN': 'SimSun',\n")
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "official.zip"
+            path = "scripts/svg_to_pptx/drawingml/utils.py"
+            with zipfile.ZipFile(archive, "w") as package:
+                package.writestr("ppt-master/skills/ppt-master/" + path, original)
+            changed = builder["engine_files"](archive)["engine/" + path].decode()
+            self.assertIn("'Source Han Serif SC': 'Source Han Serif SC'", changed)
+            self.assertIn("'Source Han Serif CN': 'SimSun'", changed)
+            self.assertIn("'MiSans', 'MiSans L3', 'MiSans TC'", changed)
+            self.assertNotIn("PENNIX_PPTX_AUTHORING", changed)
 
     def test_zero_exit_failed_or_stale_export_report_is_not_delivery(self):
         backend = methods("backend.py")
