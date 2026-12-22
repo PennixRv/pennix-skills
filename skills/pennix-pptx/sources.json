@@ -1,0 +1,60 @@
+{
+  "engine": {
+    "name": "ppt-master-skill-v7.4.0.zip",
+    "url": "https://github.com/hugohe3/ppt-master/releases/download/v7.4.0/ppt-master-skill-v7.4.0.zip",
+    "sha256": "e8650c9ba792ab9f3139dd8cb65cdcd10408eddf83d508c4f9fdf1c731064324"
+  },
+  "fonts": [
+    {
+      "name": "MiSans_Global_ALL.zip",
+      "url": "https://hyperos.mi.com/font-download/MiSans_Global_ALL.zip",
+      "sha256": "2322a01e3138661a3d76980cfd8167f704bbea60445df94a00c79d3d6ae85b57",
+      "redistribute": false
+    },
+    {
+      "name": "MiSans-license.pdf",
+      "url": "https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf",
+      "sha256": "4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86",
+      "redistribute": false
+    },
+    {
+      "name": "09_SourceHanSerifSC.zip",
+      "url": "https://github.com/adobe-fonts/source-han-serif/releases/download/2.003R/09_SourceHanSerifSC.zip",
+      "sha256": "8f633642eedf9bf23ab3336faa3d03ce1b56c14d654cd25752bc829c05f79f0d",
+      "redistribute": true
+    },
+    {
+      "name": "JetBrainsMono-2.304.zip",
+      "url": "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip",
+      "sha256": "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf",
+      "redistribute": true
+    }
+  ],
+  "wheels": [
+    {
+      "name": "lxml-6.2.1-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/b0/56/255202d03d5fa53d26c5ddf7e9b867d309a464558ccc04719b346a6886dd/lxml-6.2.1-cp314-cp314-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "2f42f649a9d5939a73f2a09da4fce97f18f4017a7c54e07f14dcda3e710550a8"
+    },
+    {
+      "name": "pillow-13.0.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "url": "https://files.pythonhosted.org/packages/1d/f2/1371707ce438ba9a43f9d24089828494ec6f9396e28cd7903aa704dd6306/pillow-13.0.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d"
+    },
+    {
+      "name": "python_pptx-1.0.2-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl",
+      "sha256": "160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba"
+    },
+    {
+      "name": "typing_extensions-4.16.0-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl",
+      "sha256": "481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8"
+    },
+    {
+      "name": "xlsxwriter-3.3.7-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/ec/ae/fff452ce6310e87e8b94ea9b941123320b0b1567367466afab7c9ef8d60c/xlsxwriter-3.3.7-py3-none-any.whl",
+      "sha256": "84de3a3305e003b4d5a8dfaa48af9b62dc0f3c8a216bda967d032e9e6ec738ae"
+    }
+  ]
+}

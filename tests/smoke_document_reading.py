@@ -211,7 +211,7 @@ def main():
         assert any("Alpha" in str(table) and "5" in str(table) for table in tables), tables
     pages = convert_from_path(pdf, dpi=80)
     assert len(pages) == 2 and min(pages[0].size) > 500
-    slide_pdf = convert(powerpoint, "pdf", directory / "slides", "pptx")
+    slide_pdf = convert(powerpoint, "pdf", directory / "slides", "pennix-pptx")
     assert len(convert_from_path(slide_pdf, dpi=60)) == 2
     template = directory / "sample.potx"
     with zipfile.ZipFile(powerpoint) as source, zipfile.ZipFile(template, "w") as target:
@@ -222,7 +222,7 @@ def main():
                                     b"presentationml.template.main+xml")
             target.writestr(name, data)
     for deck in (powerpoint, template):
-        data = json.loads(run([sys.executable, ROOT / "skills/pptx/scripts/slide_text.py", deck]))
+        data = json.loads(run([sys.executable, ROOT / "skills/pennix-pptx/scripts/slide_text.py", deck]))
         assert any("Overview" in row for row in data[0]["text"])
         assert any("Note 2" in row for row in data[1]["notes"])
     pages_dir = directory / "form-page"
@@ -243,7 +243,7 @@ def main():
     ocr_text = "".join(ocr.split())
     assert ocr_text == "".join(fixture_text.split()), ocr
     for source, legacy, modern, skill in ((word, "doc:MS Word 97", "docx", "docx"),
-                                           (powerpoint, "ppt:MS PowerPoint 97", "pptx", "pptx"),
+                                           (powerpoint, "ppt:MS PowerPoint 97", "pptx", "pennix-pptx"),
                                            (excel, "xls:MS Excel 97", "xlsx", "xlsx")):
         old = convert(source, legacy, directory / ("legacy-" + modern), skill)
         new = convert(old, modern, directory / ("converted-" + modern), skill)

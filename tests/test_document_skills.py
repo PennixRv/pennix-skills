@@ -16,55 +16,47 @@ from zipfile import ZipFile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-NAMES = ("docx", "pdf", "pptx", "xlsx")
+NAMES = ("docx", "pdf", "xlsx")
 
 
 class DocumentSkillsTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("defusedxml"), "requires managed document Python")
-    def test_clean_presentation_by_relationship_namespace_before_deleting(self):
-        source = ROOT / "skills/pptx/scripts/clean.py"
+    def test_thumbnail_uses_relationship_namespace_and_rejects_unresolved_pages(self):
+        source = ROOT / "skills/pennix-pptx/scripts/thumbnail.py"
         with patch.object(sys, "path", [str(source.parent), *sys.path]):
             methods = runpy.run_path(str(source))
-        clean = methods["clean_unused_files"]
-        for listed, removed in [
-            (("cover",), {"ppt/slides/slide2.xml"}),
-            (("cover", "missing"), set()),
-            ((), {"ppt/slides/slide1.xml", "ppt/slides/slide2.xml"}),
-        ]:
+        for listed in (("tail", "cover"), ("cover", "missing"), ("cover", "cover")):
             with self.subTest(listed=listed), tempfile.TemporaryDirectory() as work:
                 root = Path(work)
-                slides = root / "ppt/slides"
-                slides.mkdir(parents=True)
-                (root / "ppt/_rels").mkdir()
-                for number in (1, 2):
-                    (slides / f"slide{number}.xml").write_text("original slide")
                 slide_ids = "".join(f"<x:sldId ref:id='{rid}'/>" for rid in listed)
-                (root / "ppt/presentation.xml").write_text(
+                presentation = (
                     '<x:presentation xmlns:x="http://schemas.openxmlformats.org/presentationml/2006/main" '
                     'xmlns:ref="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
                     f"<x:sldIdLst>{slide_ids}</x:sldIdLst></x:presentation>"
                 )
-                rel_path = root / "ppt/_rels/presentation.xml.rels"
                 rels = "".join(
                     f'<p:Relationship Id="{rid}" Target="slides/slide{n}.xml" '
                     'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"/>'
                     for rid, n in (("cover", 1), ("tail", 2))
                 )
-                rel_path.write_text(
-                    '<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships">'
-                    f"{rels}</p:Relationships>"
-                )
-                if "missing" in listed:
-                    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
-                    with self.assertRaisesRegex(ValueError, "unresolved slide.*missing"):
-                        clean(root)
-                    self.assertEqual(before, {p: p.read_bytes() for p in before})
+                deck = root / "input.pptx"
+                with ZipFile(deck, "w") as package:
+                    package.writestr("ppt/presentation.xml", presentation)
+                    package.writestr("ppt/_rels/presentation.xml.rels",
+                        '<p:Relationships xmlns:p="http://schemas.openxmlformats.org/package/2006/relationships">'
+                        f"{rels}</p:Relationships>")
+                    for number in (1, 2):
+                        package.writestr(f"ppt/slides/slide{number}.xml",
+                            '<x:sld xmlns:x="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                            f'show="{0 if number == 2 else 1}"/>')
+                original = deck.read_bytes()
+                if listed != ("tail", "cover"):
+                    with self.assertRaisesRegex(ValueError, "unresolved slide"):
+                        methods["get_slide_info"](deck)
                 else:
-                    self.assertEqual(set(clean(root)), removed)
-                    self.assertEqual(
-                        {p.relative_to(root).as_posix() for p in slides.iterdir()},
-                        {"ppt/slides/slide1.xml", "ppt/slides/slide2.xml"} - removed,
-                    )
+                    self.assertEqual(methods["get_slide_info"](deck), [
+                        {"name": "slide2.xml", "hidden": True}, {"name": "slide1.xml", "hidden": False}])
+                self.assertEqual(deck.read_bytes(), original)
 
     @unittest.skipUnless(importlib.util.find_spec("defusedxml"), "requires managed document Python")
     def test_accept_changes_never_publishes_on_timeout_or_remaining_revisions(self):
@@ -98,7 +90,7 @@ class DocumentSkillsTests(unittest.TestCase):
             if isinstance(node, ast.FunctionDef) and node.name in {"command", "run", "convert"}], type_ignores=[])
         namespace = {"ROOT": ROOT, "sys": sys, "subprocess": subprocess}
         exec(compile(functions, "smoke_document_reading", "exec"), namespace)
-        for skill, extension in (("docx", "docx"), ("pptx", "pptx")):
+        for skill, extension in (("docx", "docx"), ("pennix-pptx", "pptx")):
             for mode in ("valid", "missing-input", "stale-output", "missing-output", "native-failure"):
                 with self.subTest(skill=skill, mode=mode), tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
@@ -204,7 +196,7 @@ class DocumentSkillsTests(unittest.TestCase):
                                  "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd")
 
     def test_soffice_profile_lifetime_and_failure_are_preserved(self):
-        for name in ("docx", "pptx", "xlsx"):
+        for name in ("docx", "pennix-pptx", "xlsx"):
             spec = importlib.util.spec_from_file_location(
                 "document_soffice_" + name, ROOT / "skills" / name / "scripts/office/soffice.py")
             module = importlib.util.module_from_spec(spec)

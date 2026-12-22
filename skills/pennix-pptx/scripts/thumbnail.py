@@ -25,7 +25,7 @@ from pathlib import Path
 
 import defusedxml.minidom
 from defusedxml import ElementTree
-from office.helpers import SLIDE_REL_TYPE, opc_target
+from office.helpers import listed_slide_parts, presentation_slide_relationships
 from office.soffice import run_soffice
 from PIL import Image, ImageDraw, ImageFont
 
@@ -108,35 +108,16 @@ def _is_hidden(zf: zipfile.ZipFile, part: str) -> bool:
 
 def get_slide_info(pptx_path: Path) -> list[dict]:
     with zipfile.ZipFile(pptx_path, "r") as zf:
-        rels_content = zf.read("ppt/_rels/presentation.xml.rels").decode("utf-8")
-        rels_dom = defusedxml.minidom.parseString(rels_content)
-
-        rid_to_part = {}
-        for rel in rels_dom.getElementsByTagName("Relationship"):
-            if rel.getAttribute("Type") != SLIDE_REL_TYPE:
-                continue
-            part = opc_target(
-                rel.getAttribute("Target"),
-                "ppt/presentation.xml",
-                rel.getAttribute("TargetMode"),
-            )
-            if part is not None:
-                rid_to_part[rel.getAttribute("Id")] = part
-
-        pres_content = zf.read("ppt/presentation.xml").decode("utf-8")
-        pres_dom = defusedxml.minidom.parseString(pres_content)
-
-        present = set(zf.namelist())
-
-        slides = []
-        for sld_id in pres_dom.getElementsByTagName("p:sldId"):
-            part = rid_to_part.get(sld_id.getAttribute("r:id"))
-            if part is not None and part in present:
-                slides.append(
-                    {"name": posixpath.basename(part), "hidden": _is_hidden(zf, part)}
-                )
-
-        return slides
+        names = zf.namelist()
+        if len(names) != len(set(names)):
+            raise ValueError("duplicate archive parts")
+        rels_dom = defusedxml.minidom.parseString(
+            zf.read("ppt/_rels/presentation.xml.rels"), forbid_dtd=True)
+        parts = listed_slide_parts(
+            zf.read("ppt/presentation.xml"),
+            presentation_slide_relationships(rels_dom), set(names).__contains__)
+        return [{"name": posixpath.basename(part), "hidden": _is_hidden(zf, part)}
+                for part in parts]
 
 
 def build_slide_list(

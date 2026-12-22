@@ -95,6 +95,14 @@ pennix uninstall --all --confirm-all ALL
 
 两集合分别安装在 `$HOME/.agents/skills/pennix-skills` 和 `$HOME/.agents/skills/pennix-skills-extra`，保留集合层级；`CODEX_HOME` 只切换 Codex 配置。旧目录先由同版本 `repair` 迁移，再用 `update` 升级来源；中断沿原生 journal/recover 核验恢复，禁止手动移动安装树。Context Mode 的三个共享命令 Skill 由其自身 owner 管理，无法确认其他宿主使用情况时卸载保留共享文件并说明。
 
+### 演示制作的配套运行时
+
+`pennix-pptx` 随主集合安装，固定 PPT Master、制作 Python 与字体；只读不要求制作载荷。`pennix status --component pennix-skills --json` 仅核验本地主集合及配对运行时，不联网、不安装、不探测其他组件。缺失或错配由 owner 原生安装／恢复处理，不手读锁或遍历目录。
+
+主集合首装使用 `pennix plan --component pennix-skills`，核对实际目标和前置，再用同作用域 `apply`；普通升级仍用 `pennix update pennix-skills` 的同次 TTY 审阅。切换前取齐材料、满足 MiSans 官方协议、核对全部字库并真实离线导出和渲染，失败不切集合。MiSans 只从官方为本站取得，不随公开载荷分发；本软件使用 MiSans 字体。
+
+需要退回时，先用 `pennix repair pennix-skills --restore-previous --plan --json` 查看与当前状态配对的唯一上一代，再按同一入口的精确 `--confirm` 确认。不接受任意 ref，不改现场锁；恢复新入口时保留它的配对运行时，恢复旧集合时恢复旧名称及其读取依赖。若 Lifecycle 工具也要退回，先恢复集合并核验，再退工具；首次安装的前态为空，只撤回本次受管集合。
+
 ## 服务和 relay
 
 Paseo 自启动在配置中明确选择“关闭 / 登录启动 / 无登录常驻”。登录自启只在 systemd 用户 manager 启动时执行一次原生 `daemon start`；日常启停使用 `paseo daemon start/stop/restart`。`PENNIX_PASEO_RUN` 只请求本次 apply 显式启动，自启无需开启该项。普通检查和 apply 不拉起已停止实例，关闭或移除入口不停止 daemon；入口配置、实际运行健康和版本分别核验。常驻模式必须具备真实的 user systemd 与 linger 能力；生命周期只管理自己的 unit，不创建 Windows 启动任务，也不关闭未知或共享 linger。服务切换放在其他动作之后，最后验证实际进程和连接。

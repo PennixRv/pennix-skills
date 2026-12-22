@@ -215,7 +215,8 @@ class EvaluationDriverTests(unittest.TestCase):
     def test_frozen_coverage_and_name_mapping(self):
         data, digest = runner.load_cases()
         self.assertEqual(64, len(digest))
-        legacy = [x for x in data["cases"] if x.get("suite") not in {"scenario-routing", "document-reading"}]
+        legacy = [x for x in data["cases"] if x.get("suite") not in {
+            "scenario-routing", "document-reading", "presentation-authoring"}]
         self.assertEqual(30, sum(x["kind"] not in {"combination", "interaction"} for x in legacy))
         self.assertEqual(8, sum(x["kind"] == "combination" for x in data["cases"]))
         self.assertEqual(7, sum(x["kind"] == "interaction" for x in data["cases"]))
@@ -228,9 +229,14 @@ class EvaluationDriverTests(unittest.TestCase):
         self.assertIn("pennix-agent-scratch", positive)
         self.assertEqual(8, sum(x["kind"] == "scenario-combination" for x in scenarios))
         documents = [x for x in data["cases"] if x.get("suite") == "document-reading"]
-        self.assertEqual({"docx", "pdf", "pptx", "xlsx"},
+        self.assertEqual({"docx", "pdf", "pennix-pptx", "xlsx"},
                          {name for x in documents for name in x["skills_after"]})
         self.assertEqual(1, sum(x["kind"] == "document-negative" for x in documents))
+        presentation = [x for x in data["cases"] if x.get("suite") == "presentation-authoring"]
+        self.assertEqual({"P-create", "P-edit", "P-explicit", "P-negative"},
+                         {x["id"] for x in presentation})
+        self.assertEqual({"P-create", "P-edit"},
+                         {x["id"] for x in presentation if "fixture_write" in x["capabilities"]})
 
     def test_case_permissions_are_explicit_and_writes_stay_in_fixture(self):
         with tempfile.TemporaryDirectory() as directory:

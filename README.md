@@ -36,7 +36,9 @@ Codex 自定义 Responses API URL 属于 `workflow.config`，静态 API Key 属�
 
 ## Skill 维护
 
-`docx`、`pdf`、`pptx`、`xlsx` 是 Anthropic 官方固定提交的本地衍生版本，使用各自 Apache 2.0 许可。来源、文件比较及本地适配见各自 `UPSTREAM.md`。默认入口用于本地阅读；Python、OCR 和 Office 转换依赖由 Lifecycle 管理，Skill 不临时安装包，也不自动改写原件。完整生成方法保留，但不代表生成依赖已经安装或全面验收。
+`docx`、`pdf`、`xlsx` 是 Anthropic 官方固定提交的本地衍生版本。`pennix-pptx` 吸收原 `pptx` 的只读、校验和隔离渲染，完整退役旧入口；显式调用改用 `$pennix-pptx`，旧安装路径 `pptx/scripts/` 改为 `pennix-pptx/scripts/`。各来源与许可见对应 `UPSTREAM.md`；读取不修改原件，依赖缺失不临时安装。
+
+`pennix-pptx` 用固定 PPT Master 后端制作可编辑演示文稿、逐页备注及独立讲稿，支持参考风格和保真修改，不依赖项目是否安装 Trellis。默认字体为 MiSans／MiSans Latin、思源宋 SC、JetBrains Mono；本软件使用 MiSans 字体。MiSans 由 Lifecycle 按官方协议为本站取得，不随本仓库或公开制作载荷分发。制作运行时、字体、安装与恢复由 Lifecycle 管理，首次制稿不下载。只读仍不要求制作载荷。新版本不保留旧名称、兼容 Skill 或 PptxGenJS 制作路线；恢复旧版沿 Lifecycle 原生上一代恢复入口。
 
 `pennix-windsurf-code-search` 是发布集合中的物化目录；其
 上游源码和固定提交由 `collection.json` 声明。项目 AGENTS
@@ -49,6 +51,8 @@ Codex 自定义 Responses API URL 属于 `workflow.config`，静态 API Key 属�
 任务需要可丢弃的脚本、缓存或中间产物时，使用 `pennix-agent-scratch`，由 Pennix Lifecycle 建立私有临时范围并判断何时可以回收。盘点已有的任务、会话、索引或备份等工作流资源时，使用 `pennix-resource-cleanup`，再由各资源的原生入口处理。两者都不从文件名或修改时间推断用户文件可以删除。
 
 维护时运行 `python3 scripts/collection.py verify`；同步工作流先用 `python3 scripts/collection.py sources` 验证并读取固定来源，按声明的 `archive` 或 `npm-pack` 模式生成目录，再验证完整集合。修改先进入真实来源仓库，物化目录不直接编辑。集合、各 Skill 与 `evaluations/` 的离线测试分别运行；离线检查不代表模型实际路由通过。
+
+演示运行时实装后，可在登记的空临时目录运行 `python3 evaluations/smoke_presentation.py --workspace /absolute/empty --skill /actual/declared/pennix-pptx --document-python /verified/markitdown/bin/python`。它通过真实 owner 接口完成三类样稿、字体校准、备注／独立讲稿、断网制作与渲染，以及保留未改对象的局部修订；人工仍须查看实际生成页面。该测试不安装依赖、不代签 Windows PowerPoint 兼容。
 
 ## 评测失败、预算与恢复
 

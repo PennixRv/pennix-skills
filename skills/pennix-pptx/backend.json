@@ -1,0 +1,14 @@
+{
+  "contract_version": 1,
+  "bundle_id": "ppt-master-7.4.0-pennix.1-cp314-x86_64",
+  "engine_version": "7.4.0",
+  "python_abi": "cpython-314-x86_64-linux-gnu",
+  "source_commit": "54e7cf09fe9ce31d82360ab84c9e54a20865c460",
+  "font_roles": {
+    "sans_east_asian": "MiSans",
+    "sans_latin": "MiSans Latin",
+    "serif": "Source Han Serif SC",
+    "code_latin": "JetBrains Mono",
+    "code_east_asian": "MiSans"
+  }
+}

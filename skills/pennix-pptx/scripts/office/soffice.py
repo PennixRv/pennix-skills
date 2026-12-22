@@ -10,8 +10,21 @@ from collections.abc import Iterable
 from pathlib import Path
 
 
-def isolated_office(work: Path, command: list[str], **kwargs) -> subprocess.CompletedProcess:
+def isolated_office(work: Path, command: list[str], *, font_directory: Path | None = None,
+                    **kwargs) -> subprocess.CompletedProcess:
     """Run a known Office command with access to only the staged work tree."""
+    fonts = []
+    if font_directory is not None:
+        font_directory = font_directory.resolve(strict=True)
+        if not font_directory.is_dir():
+            raise ValueError("expected a managed font directory")
+        (work / "fonts.conf").write_text(
+            '<?xml version="1.0"?><!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">'
+            '<fontconfig><include ignore_missing="yes">/etc/fonts/fonts.conf</include>'
+            '<dir>/fonts</dir><cachedir>/work/font-cache</cachedir></fontconfig>',
+            encoding="utf-8")
+        fonts = ["--ro-bind", str(font_directory), "/fonts",
+                 "--setenv", "FONTCONFIG_FILE", "/work/fonts.conf"]
     return subprocess.run([
         "bwrap", "--unshare-net", "--unshare-ipc", "--unshare-pid",
         "--die-with-parent", "--new-session", "--clearenv",
@@ -21,11 +34,12 @@ def isolated_office(work: Path, command: list[str], **kwargs) -> subprocess.Comp
         "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
         "--bind", str(work), "/work", "--chdir", "/work",
         "--setenv", "HOME", "/work", "--setenv", "PATH", "/usr/bin",
-        "--setenv", "SAL_USE_VCLPLUGIN", "svp", *command,
+        "--setenv", "SAL_USE_VCLPLUGIN", "svp", *fonts, *command,
     ], **kwargs)
 
 
-def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
+def run_soffice(args: Iterable[str], *, font_directory: Path | None = None,
+                **kwargs) -> subprocess.CompletedProcess:
     args = list(args)
     if len(args) != 6 or args[:2] != ["--headless", "--convert-to"] or args[3] != "--outdir":
         raise ValueError("expected --headless --convert-to FORMAT --outdir DIRECTORY INPUT")
@@ -53,7 +67,7 @@ def run_soffice(args: Iterable[str], **kwargs) -> subprocess.CompletedProcess:
         result = isolated_office(work, [
             "/usr/bin/soffice", "-env:UserInstallation=file:///work/profile",
             *args[:4], "/work/converted", f"/work/{source.name}",
-        ], **kwargs)
+        ], font_directory=font_directory, **kwargs)
         candidate = work / "converted" / target.name
         if not result.returncode:
             if not candidate.is_file() or candidate.is_symlink():

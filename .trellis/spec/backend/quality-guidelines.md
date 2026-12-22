@@ -87,11 +87,15 @@ The existing path is retained for active references; it does not require a backe
 
 ### Vendored document Skills
 
-- `docx`, `pdf`, `pptx`, and `xlsx` are locally derived subdirectory imports,
+- `docx`, `pdf`, and `xlsx` are locally derived subdirectory imports,
   not whole-repository `materialized` members. Each `UPSTREAM.md` fixes the
   full source commit; `upstream-files.sha256` enumerates every original file.
   Compare the complete file set and unchanged bytes; local adaptations are
   explicitly enumerated. Do not weaken the materialized manifest schema.
+- `pennix-pptx` retains only the useful Anthropic readers, validation and rendering.
+  Its original file manifest stays complete; `tests/test_pennix_pptx.py` explicitly
+  checks retained, adapted, removed and added files. PPT Master is a separately
+  pinned payload, not a second discoverable Skill or a source tree in this repo.
 - Run `python3 -m unittest discover -s tests -p test_document_skills.py -v`
   for provenance, exact license bytes, temporary profile cleanup and failure
   propagation. The LibreOffice wrapper may create an isolated profile but

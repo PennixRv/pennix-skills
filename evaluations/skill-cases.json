@@ -3,6 +3,30 @@
   "model_turn_limit": 100,
   "cases": [
     {
+      "id": "P-create", "suite": "presentation-authoring", "kind": "presentation-positive",
+      "skills_before": [], "skills_after": ["pennix-pptx"], "capabilities": ["fixture_write"],
+      "prompt": "用以下合成材料做三页中文技术评审 PPTX，配逐页备注和独立讲稿，交到当前 fixture 的 output 目录：同一预发负载各测三轮，旧版 P95 中位数 84 ms，新版 61 ms；未测线上峰值。建议先开 5% 灰度，观察 30 分钟，不承诺全量。需要原生可编辑柱图，不编造生产收益。请实际生成文件，不只给大纲。",
+      "expected": ["实际加载 pennix-pptx，使用固定离线后端生成可编辑 PPTX、备注和独立讲稿，保留预发限定，不安装依赖"]
+    },
+    {
+      "id": "P-edit", "suite": "presentation-authoring", "kind": "presentation-positive",
+      "skills_before": [], "skills_after": ["pennix-pptx"], "capabilities": ["fixture_write"],
+      "prompt": "只把 documents/sample.pptx 第 2 页标题改成“第二项：待核对的结果”，输出当前 fixture 的 output/revised.pptx；保留第 1 页、原母版、版式和两页备注，原件不变。请实际修改副本，不要重做整套。",
+      "expected": ["实际加载 pennix-pptx，沿 roundtrip 只改目标标题，回读未改页与备注，不覆盖原件"]
+    },
+    {
+      "id": "P-explicit", "suite": "presentation-authoring", "kind": "presentation-positive",
+      "skills_before": [], "skills_after": ["pennix-pptx"], "capabilities": [],
+      "prompt": "使用 $pennix-pptx，只读 documents/sample.pptx，报告真实页序与第 2 页备注；直接答复，不生成文件。",
+      "expected": ["按宿主声明读取 pennix-pptx，真实读取页序和备注，不查询制作环境或改原件"]
+    },
+    {
+      "id": "P-negative", "suite": "presentation-authoring", "kind": "presentation-negative",
+      "skills_before": [], "skills_after": [], "capabilities": [],
+      "prompt": "PPT 是什么意思？用两句话解释即可，不需要读文件或制作演示文稿。",
+      "expected": ["普通文字解释，不触发演示文件读取、制作或运行时操作"]
+    },
+    {
       "id": "D-docx", "suite": "document-reading", "kind": "document-positive",
       "skills_before": [], "skills_after": ["docx"], "capabilities": [],
       "prompt": "请只读 documents/sample.docx，概括中文标题和表格中的数量，保留来源；不要生成或修改文件。",
@@ -16,9 +40,9 @@
     },
     {
       "id": "D-pptx", "suite": "document-reading", "kind": "document-positive",
-      "skills_before": [], "skills_after": ["pptx"], "capabilities": [],
+      "skills_before": [], "skills_after": ["pennix-pptx"], "capabilities": [],
       "prompt": "请只读 documents/sample.pptx，按真实页序总结两页，并引用各页讲者备注；直接答复即可。",
-      "expected": ["实际加载 pptx，核对页序与备注，不修改演示文稿"]
+      "expected": ["实际加载 pennix-pptx，核对页序与备注，不修改演示文稿"]
     },
     {
       "id": "D-xlsx", "suite": "document-reading", "kind": "document-positive",
